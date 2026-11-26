@@ -28,6 +28,18 @@ test('image slides respect the requested direction and the live tool scope',()=>
   assert(!routeTaskV5(q,{...opts,invocationContext:{readOnly:true}}).tools.some(t=>t.name===imagegen.name));
   assert(!routeTaskV5(q,{index,runtimeTools:[]}).tools.length);
   assert(!artifactPurposes(['将图片格式的 PPT 还原成可编辑 PPT']).some(x=>x.key==='image-slides'));
+  for (const q of [
+    '制作可编辑的 PPT，每页不可做成一张图片。',
+    '创建一套 PowerPoint，每页不能画成一幅完整图片。',
+    '将已有 PPT 逐页导出一张 PNG。',
+  ]) {
+    const r=routeTaskV5(q,opts);
+    assert(!r.tools.some(t=>t.name===imagegen.name),q);
+    assert(!r.deliveryChecks?.some(check=>check.includes('生成图')),q);
+  }
+  for (const q of ['从提纲做一套 PPT，每页一张 PNG。','每一张投影片直接画成一张完整图片，交付四张 PNG。']) {
+    assert(routeTaskV5(q,opts).tools.some(t=>t.name===imagegen.name),q);
+  }
 });
 
 test('the opt-in CLI produces zero bytes only for a confirmed empty native handoff',()=>{

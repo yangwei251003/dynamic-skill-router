@@ -2,7 +2,7 @@
 // named in a source slot separate from the result of a conversion.
 const author = /制作|生成|创建|绘制|导出|交付|另存为|排版|排一份|做(?:一个|一份|一页|一支|一套|成)|编写|设计|输出|\b(?:creat\w*|build|produce|design|draw|deliver|export|render|save as|make|write)\b/iu;
 const source = /(?:从|读取|基于|根据|导入|已有|输入的?|提供的?)\s*[^，,。；;]{0,36}?(?=制作|生成|创建|导出|转换|转为|转成|输出)|\b(?:from|using|based on)\s+[^,;。]{0,55}/giu;
-const inactive = /(?:不要|不得|禁止|请勿|不用|不需要|无需|以后|将来)|\b(?:do not|don't|never|no need|in future)\b/iu;
+const inactive = /(?:不要|不得|禁止|请勿|不必|不可|不能|不许|不用|不做|不需要|无需|切勿|以后|将来)|\b(?:do not|don't|never|must not|cannot|can.t|without|avoid|no need|in future)\b/iu;
 const profiles = [
   {key:'word',object:/\bdocx\b|Word\s*文档|\bword document\b/iu,terms:['@document','docx'],
     check:'重开可编辑文档；如有导出版，对照关键文字、分页和裁切。',
@@ -17,8 +17,9 @@ const profiles = [
     check:'核对矢量原件的可编辑内容；如有位图，以交付尺寸比较两版。',
     producer:/^(?:svg|vector[- ](?:art|design)|svg[- ](?:design|illustration))$|(?:creat\w*|draw\w*|绘制|制作).{0,36}(?:svg (?:illustrations?|graphics?)|矢量图形)/iu},
 ];
-const imageDeck = /(?:\bimagegen\b|逐页生图|每页.{0,8}(?:一张图|生成图)|图片(?:型|格式的?)\s*(?:ppt|幻灯片)|\b(?:image[- ]based slides|one image per slide)\b)/iu;
-const slides = /\bpptx?\b|\bslides?\b|幻灯片|演示文稿/iu;
+const imageDeck = /\bimagegen\b|逐页生图|图片(?:型|格式的?)\s*(?:ppt|幻灯片)|(?:每(?:一)?(?:个|张|页)?\s*(?:投影片|幻灯片|页)|每页|逐页|一页).{0,22}(?:生图|一(?:张|幅)(?:完整|全幅|整页)?\s*(?:图|png|jpe?g)|(?:生成|画成|绘成|输出|绘制).{0,8}(?:图|png|jpe?g))|\b(?:image[- ]based slides|one (?:image|png) per slide|(?:draw|generate) each slide as (?:an? )?image)\b/iu;
+const slides = /\bpptx?\b|\bslides?\b|幻灯片|投影片|演示文稿/iu;
+const existingDeckExport = /(?:现有|已有|附上|附件|提供的).{0,12}(?:pptx?|投影片|幻灯片).{0,35}(?:导出|另存|转成|转换)|\b(?:export|convert)\b.{0,30}\b(?:existing|attached|provided)\b.{0,15}\b(?:slides?|deck|pptx?)\b/iu;
 
 export function artifactPurposes(clauses) {
   const positive = clauses.filter(clause=>!inactive.test(clause)).join('，');
@@ -27,7 +28,8 @@ export function artifactPurposes(clauses) {
   const selected = profiles.filter(profile=>profile.object.test(outputs));
   const reconstruct = /(?:逆向|还原|重建|转(?:换)?(?:为|成)).{0,24}(?:可编辑|editable)|\b(?:reconstruct|convert)\b.{0,60}\beditable\b/iu.test(positive);
   const drawPages = /(?:逐页生图|生图生成每一页|用\s*imagegen\s*(?:生|画)|generate (?:each|every) slide)/iu.test(positive);
-  if (slides.test(positive) && imageDeck.test(positive) && author.test(positive) && (!reconstruct || drawPages)) {
+  const createDeck = author.test(positive) || /画成|绘成|直接画|画出|生图/iu.test(positive);
+  if (slides.test(positive) && imageDeck.test(positive) && createDeck && !existingDeckExport.test(positive) && (!reconstruct || drawPages)) {
     selected.push({key:'image-slides',terms:['@slides','imagegen'],check:'逐页检查生成图的文字、阅读顺序和跨页一致性。',
       producer:/(?:imagegen|逐页生图).{0,60}(?:每页|一页|per slide|图片格式)|(?:slide images|image[- ]based slides).{0,30}(?:imagegen|generat)/iu});
   }
@@ -51,6 +53,8 @@ export function primaryProducer(doc,role) {
 // unit or subject on its own does not request that operation.
 export function unrequestedSpecialization(doc, purposes, text) {
   const title = String(doc.skill.nameZh || doc.skill.name || doc.skill.id).toLowerCase();
+  if (purposes.some(p=>p.key==='image-slides') && /image[-_ ]?(?:2|to)[-_ ]?ppt|图片转.{0,5}(?:ppt|可编辑)/iu.test(title) &&
+      !/(?:逆向|还原|重建|转成可编辑|转换为可编辑|reconstruct)/iu.test(text)) return true;
   if (purposes.some(p=>p.key==='vector') && /(?:video|motion|animation)/u.test(title) &&
       !/动画|动效|视频|\b(?:animation|animated|motion|video|mp4)\b/iu.test(text)) return true;
   if (/\bfps[- ]shooter\b/u.test(title) && /\d\s*fps\b/iu.test(text) &&
