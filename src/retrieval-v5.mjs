@@ -3,6 +3,7 @@ import {invocationConstraints} from './invocation-constraints.mjs';
 import {instructionClauses, instructionText, requestSegments, webSearchToolProhibited, imageToolPurposes} from './request-evidence.mjs';
 import {inferSkillStage} from './skill-staging.mjs';
 import {prohibitedDeclaredProduct, taskPurposeMatches} from './task-purpose-v4.mjs';
+import {artifactPurposes, artifactRole, unrequestedSpecialization, primaryProducer} from './artifact-purpose-v5.mjs';
 
 const asList = value => Array.isArray(value) ? value : [];
 const normalize = value => String(value ?? '').normalize('NFKC').toLowerCase().trim();
@@ -17,7 +18,7 @@ const stop = new Set((
   '达到 更好 东西 真的 本身 或者 最后 这些 了解 现有 过程 导致 快速 占用 状态 出现 模型 方法 分析 结果 资料 信息 ' +
   '数据 文件 内容 研究 设计 方案 修改 检查 审查 提供 版本 对比 工作 执行 创建 生成 使用 通过 希望 实际 主要 可以 ' +
   '操作 读取 输出 输入 支持 全面 完成 当前 目的 进行 思考 选择 帮助 如何 测试 视角 确定 效果 全部 自己 行业 ' +
-  '时间 能力 评估 推荐 审核 导出 处理 核验 配置 深度 自动 专业 发展 学习 经验 标准 快速 工程 通用 建议 模式 核心 需求 成本'
+  '时间 能力 评估 推荐 审核 导出 处理 核验 配置 深度 自动 专业 发展 学习 经验 标准 快速 工程 通用 建议 模式 核心 需求 成本 工作室'
 ).split(/\s+/));
 
 // These aliases describe task objects across languages. Keep narrow concepts
@@ -257,6 +258,8 @@ export function retrieveSkillsV5(index, query, options={}) {
   const add = n => {if (!matches.has(n)) matches.set(n, []); return matches.get(n);};
   const queryTerms = tokens(active);
   const evidenceClauses = assessment.activeClauses.map(normalize);
+  const purposes = artifactPurposes(evidenceClauses);
+  for (const purpose of purposes) for (const term of purpose.terms) queryTerms.add(term);
   for (const hint of asList(options.taskContext?.retrievalHints).slice(0,6)) {
     const evidence = normalize(hint.evidence);
     if (evidence.length < 2 || !evidenceClauses.some(clause => clause.includes(evidence))) continue;
@@ -306,6 +309,8 @@ export function retrieveSkillsV5(index, query, options={}) {
     if (provider && !provider.unique && !hits.some(hit => !tokens(provider.name).has(hit.term))) continue;
     const group = namedDocs.get(n) ?? provider?.name;
     const explicit = Boolean(group);
+    if (!explicit && unrequestedSpecialization(doc,purposes,active)) continue;
+    const role = artifactRole(doc,purposes);
     if (requests.size && !explicit && doc.skill.runtimeIdentities?.some(binding => requests.has(normalize(binding.id)) && !binding.available)) continue;
     // Same meaning in both languages contributes one independent object.
     const matchedConcepts = hits.filter(h => h.term.startsWith('@'));
@@ -343,17 +348,17 @@ export function retrieveSkillsV5(index, query, options={}) {
     const describedOperation = filtered.some(anchor => anchor.term.startsWith('@') &&
       !genericTopics.has(anchor.term) && anchor.idf >= rareThreshold &&
       filtered.some(h => h.term !== anchor.term && !genericTopics.has(h.term) && h.idf >= supportingThreshold));
-    const eligible = explicit || exactIdentity || literalTrigger || paired.length || strongObject || describedOperation ||
+    const eligible = explicit || role || exactIdentity || literalTrigger || paired.length || strongObject || describedOperation ||
       assessAction && (specific || primaryArtifact || multipleObjects || anchored.length>=2 || governanceContext || searchPurpose);
     const evidence = filtered.sort((a,b)=>b.weight*b.idf-a.weight*a.idf).slice(0,4);
     const score = (explicit?1000:0)+(exactIdentity?36:0)+(literalTrigger?20:0)+(paired.length?24:0)+
       (governanceContext?35:0)+(searchPurpose?22:0)+(primaryArtifact?14:0)+
       (phase && (phase===doc.phase || phase==='validation' && doc.phase==='verification')?4:0)+
       evidence.reduce((sum,h)=>sum+h.weight*Math.min(h.idf,4),0);
-    const why = explicit?'明确点名':literalTrigger?'任务触发词 '+literalTrigger:paired.length?'动作和对象 '+paired[0].phrase:
+    const why = explicit?'明确点名':role?'交付物 '+role:literalTrigger?'任务触发词 '+literalTrigger:paired.length?'动作和对象 '+paired[0].phrase:
       '任务对象 '+evidence.slice(0,2).map(h=>h.term.replace(/^@/u,'')).join('、');
     const card = {id:doc.skill.id,hash:doc.skill.contentHash??null,phase:doc.phase,explicit,group,why:why.slice(0,110),score,preferred:preferred.has(normalize(doc.skill.id)),
-      canonical:normalize(doc.skill.nameZh||doc.skill.id)+'\n'+doc.lead, evidence:evidence.map(h=>h.term)};
+      role,primaryProducer:role && primaryProducer(doc,role),canonical:normalize(doc.skill.nameZh||doc.skill.id)+'\n'+doc.lead, evidence:evidence.map(h=>h.term)};
     if (eligible) result.push(card);
     if (!requests.size && !appNames.size && filtered.length >= 2 &&
         filtered.some(h=>h.idf >= rareThreshold && (/^[a-z][a-z0-9]{2,}$/u.test(h.term) || h.term.startsWith('@')))) {
@@ -384,5 +389,17 @@ export function retrieveSkillsV5(index, query, options={}) {
       if (!card.explicit) card.score = 1000*((a ? 1/(8+a) : 0)+(b ? 0.9/(8+b) : 0));
     }
   }
-  return choose(result,limit);
+  // Prefer one capable producer for each requested output. A matched role is
+  // applied after rank fusion so a coincidental term cannot outrank it again.
+  const represented = new Set(), distinct = [];
+  for (const card of result.sort((a,b)=>Number(Boolean(b.primaryProducer))-Number(Boolean(a.primaryProducer)) ||
+    b.score-a.score || a.id.localeCompare(b.id,'en'))) {
+    if (card.role && !card.explicit) {
+      if (represented.has(card.role)) continue;
+      represented.add(card.role);
+      card.score += 300;
+    }
+    distinct.push(card);
+  }
+  return choose(distinct,limit);
 }

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import { routeTask, formatAgentContext, getSkillByAlias } from './router.mjs';
 import { routeTaskV4, formatAgentContextV4, searchSkills, taskAssessment } from './advisor-v4.mjs';
 import {routeTaskV5, continueTaskV5, formatAgentContextV5, formatModelAdviceV5} from './advisor-v5.mjs';
+import {formatHostAdviceV5} from './host-dispatch-v5.mjs';
 import { discoverCapabilities, adviseCapabilities } from './capabilities-v4.mjs';
 import {planRecovery} from './recovery-v4.mjs';
 import { discoverSkills, resolveDiscoveredSkill, refreshIndex } from './discovery-v4.mjs';
@@ -21,6 +22,7 @@ function parse(values) {
     const v=values[i];
     if(v==='--context') contextMode=true;
     else if(v==='--model-context') options.v5Output='model';
+    else if(v==='--host-context') options.v5Output='host';
     else if(v==='--input-json') jsonInput=true;
     else if(v==='--native-sufficient') options.nativeSufficient=true;
     else if(v==='--dry-run') Object.assign(options,{dryRun:true,autoSync:false,writeLog:false});
@@ -58,8 +60,8 @@ try {
   }else if(['route','plan','search','resolve','list','health','coverage','refresh-index','capabilities','search-capabilities','recover'].includes(command)){
     const parsed=parse(args); let {query,options}=parsed;
     if(parsed.jsonInput){const envelope=JSON.parse(fs.readFileSync(0,'utf8'));query=envelope.query||query;options={...envelope.options,...options};}
-    if (options.v5Output === 'model' && (options.contractVersion !== 5 || !['route','plan'].includes(command))) {
-      throw new Error('--model-context needs route or plan with --contract-version 5');
+    if (['host','model'].includes(options.v5Output) && (options.contractVersion !== 5 || !['route','plan'].includes(command))) {
+      throw new Error(`--${options.v5Output}-context needs route or plan with --contract-version 5`);
     }
     // Match the MCP default when a real model ID makes V4 calibration possible.
     // Unknown models cannot match trusted observations, so avoid a needless
@@ -84,7 +86,10 @@ try {
       query||=fs.readFileSync(0,'utf8').trim(); const v4=options.contractVersion===4;
       if(options.contractVersion===5){
         const result=routeTaskV5(query,options);
-        if (options.v5Output === 'model') output(formatModelAdviceV5(result));
+        if (options.v5Output === 'host') {
+          const advice = formatHostAdviceV5(result,{includeRouteId:false,nativeSufficient:options.nativeSufficient});
+          if (advice) output(advice);
+        } else if (options.v5Output === 'model') output(formatModelAdviceV5(result));
         else output(parsed.contextMode?formatAgentContextV5(result):result);
       }else{
       const result=v4?routeTaskV4(query,options):routeTask(query,options);

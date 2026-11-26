@@ -1,5 +1,6 @@
 import { exactToolProhibited, instructionClauses, instructionText } from './request-evidence.mjs';
 import { prohibitedObjectOperation, constrainCapability } from './invocation-constraints.mjs';
+import {artifactPurposes} from './artifact-purpose-v5.mjs';
 
 const operations = [
   ['create', /创建|新建|新增|建一个|建一份|建一条|起草|拟写|写一封|添加|\b(?:create|draft|schedule|add)\b/iu],
@@ -32,8 +33,20 @@ export function matchRegisteredTools(task, options, constraints) {
   if (!clauses.length) return [];
   const originals = instructionClauses(instructionText(task.rawText));
   const candidates = [];
+  const imageDeck = artifactPurposes(clauses).some(purpose=>purpose.key==='image-slides');
   for (const tool of registered) {
     if (tool.available === false) continue;
+    if (imageDeck && tool.name==='image_gen__imagegen' && !exactToolProhibited(task.rawText,tool.name)
+        && !prohibitedObjectOperation(task.rawText,tool) && !constraints.readOnly
+        && !originals.some(part=>negative.test(part) && /imagegen|生图|生成.{0,6}(?:图片|图像)/iu.test(part))) {
+      const phase=options.phase || options.invocationContext?.phase || 'implementation';
+      if (['implementation','design','auto'].includes(phase)) {
+        const card=constrainCapability({id:'tool:'+tool.name,kind:'tool',name:tool.name,phase,effect:'write-or-unknown',
+          explicit:false,decision:'check-scope',availability:{callable:true},gates:['inspect-exact-schema-and-inputs',
+          'verify-effects-and-authorized-scope'],intentMatches:['generate slide images']},constraints,tool);
+        if (!['skip','defer'].includes(card.decision)) candidates.push({card,priority:10});
+      }
+    }
     const words = tool.name.toLowerCase().split('__').at(-1).split(/[^a-z0-9]+/).map(word =>
       word.endsWith('ies') ? word.slice(0,-3)+'y' : word.replace(/s$/u,''));
     const firstVerb = words.findIndex(word => operations.some(([verb]) => (aliases.get(word) || word) === verb));

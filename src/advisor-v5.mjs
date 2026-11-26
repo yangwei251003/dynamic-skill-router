@@ -9,6 +9,7 @@ import { retrieveSkillsV5 } from './retrieval-v5.mjs';
 import { findOnDemand } from './on-demand-v5.mjs';
 import { matchRegisteredTools } from './tool-matching-v5.mjs';
 import { deriveScopeV5 } from './scopes-v5.mjs';
+import { artifactPurposes } from './artifact-purpose-v5.mjs';
 
 // Process-local to one stdio host. No prompts, runtime inventories or preferences go to disk.
 const sessions = new Map();
@@ -187,6 +188,11 @@ function assessRoute(query, original, options, routeId, kind) {
   const result = {contractVersion:5, routeId, mode:fast ? 'native' : 'consult', skills:[], tools:[],
     constraints:visibleScope(constraints)};
   if (!fast) {
+    if (!constraints.readOnly && !options.nativeSufficient && !['tools','recovery'].includes(kind) &&
+        (!phase || ['auto','implementation','validation','delivery'].includes(phase))) {
+      const checks=artifactPurposes(task.activeClauses).map(purpose=>purpose.check).slice(0,2);
+      if (checks.length) result.deliveryChecks=checks;
+    }
     const scoped = {...options, invocationContext, routeId, useFeedback:false,
       nativeSufficient:recovery.triggered ? false : options.nativeSufficient};
     if (kind !== 'tools' && kind !== 'recovery') {
@@ -310,6 +316,7 @@ export function formatModelAdviceV5(result, {includeRouteId = true} = {}) {
     lines.push([card.name,card.phase,card.decision,card.why,...card.checks].filter(Boolean).join(' · '));
   }
   for (const card of result.onDemand ?? []) lines.push(`仅目录可见 ${card.id} · ${card.why} · 启用前核实`);
+  if (result.deliveryChecks?.length) lines.push('验收 '+result.deliveryChecks.join(' '));
   if (Object.keys(result.constraints ?? {}).length) lines.push('约束 '+JSON.stringify(result.constraints));
   if (result.recovery) lines.push('恢复 '+JSON.stringify(result.recovery));
   if (!result.status && result.mode === 'native') lines.push('原生处理');
