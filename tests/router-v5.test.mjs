@@ -57,6 +57,31 @@ test('unconfirmed network scope returns a local check, including after a failed 
   assert.equal(result.recovery.queries,undefined);
 });
 
+test('coarse network actions cannot generate public recovery queries for private or section-specific reads',()=>{
+  const opts={...request,runtimeTools:[...runtimeTools,
+    {name:'mcp__github__search_repositories',description:'Search GitHub repositories',available:true},
+    {name:'mcp__codex_apps__plugin_management_search_plugins',description:'Search plugin marketplace',available:true}],
+    invocationContext:{allowedActions:['read','search','network']},recoveryContext:{...gap,networkAllowed:true}};
+  const one='第一件事只读查看我的 Google 日历，不得为甲项查网；',two='第二件事在 GitHub 搜索公开仓库。';
+  const raw=one+two,sections=[{id:'甲',start:0,end:one.length},{id:'乙',start:one.length,end:raw.length}];
+  const first=routeTaskV5(raw,{...opts,sections,sectionId:'甲'});
+  assert.deepEqual(first.constraints.searchRestrictions.prohibitedChannels,['web']);
+  assert.equal(first.recovery.queries,undefined);
+  const repo=continueTaskV5('检查检索中断原因',{...opts,routeId:first.routeId,sectionId:'乙'},'recovery');
+  assert.deepEqual(repo.recovery.queries.map(x=>[x.channel,x.tool]),[['repositories','mcp__github__search_repositories']]);
+  const privateRead=continueTaskV5('只读查看我的 Google 日历',{...opts,routeId:first.routeId,sectionId:'乙'},'recovery');
+  assert.equal(privateRead.recovery.queries,undefined);
+  for(const q of ['这里严禁全部外部网络访问，碰到不熟悉的功能也不能在线查文档。','在 GitHub 核对指定仓库的文件。','只读查看我的 Google 日历。',
+    '在 GitHub 搜索公开仓库 https://github.com/acme/one','如果后期决定在 GitHub 搜索公开仓库，请先问我。',
+    '请核对内容。引用材料：“在 GitHub 搜索公开仓库”。']) {
+    assert.equal(routeTaskV5(q,opts).recovery.queries,undefined,q);
+  }
+  const web=routeTaskV5('请搜索公开网络上的资料。',opts);
+  assert.deepEqual(web.recovery.queries.map(x=>x.channel),['web']);
+  const unknownProvider=routeTaskV5('在 GitHub 搜索公开仓库。',{...opts,runtimeTools:[{name:'mcp__other__search_repositories',available:true}]});
+  assert.equal(unknownProvider.recovery.queries,undefined);
+});
+
 test('expired or foreign context cannot continue; a full revised request can update scope', () => {
   const first = routeTaskV5('Review the input file offline.', {...request,taskScope:{networkForbidden:true}});
   assert.equal(continueTaskV5('continue',{host:'claude',routeId:first.routeId}).status,'context-required');

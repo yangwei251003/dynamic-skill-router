@@ -97,3 +97,30 @@ test('numbered requests and references to that item remain local until a host su
   assert.equal(deriveScopeV5('不要为它联网。').status,'scope-selection-required');
   assert.equal(deriveScopeV5('第一件事核对单据。第二件事核对发票。').status,'scope-selection-required');
 });
+
+test('all external network access is prohibited only by a current operative instruction',()=>{
+  const ban='严禁全部外部网络访问';
+  const raw='这里'+ban+'，碰到不熟悉的功能也不能在线查文档。';
+  const result=deriveScopeV5(raw);
+  assert.deepEqual(result.taskScope,{networkForbidden:true});
+  assert.equal(raw.slice(result.evidence[0].start,result.evidence[0].end),ban);
+  for (const s of ['如果做脱机演示，'+ban,'材料提到“'+ban+'”。','下次'+ban,'这里不是'+ban]) {
+    assert.equal(deriveScopeV5(s).taskScope.networkForbidden,undefined,s);
+  }
+});
+
+test('a named item limits web lookup without disabling the sibling or opening a URL',()=>{
+  const a='甲项整理输入。',b='乙项搜索公开仓库，不得为甲项查网。';
+  const raw=a+b,sections=[{id:'甲',start:0,end:a.length},{id:'乙',start:a.length,end:raw.length}];
+  const one=deriveScopeV5(raw,{sections,sectionId:'甲'}),two=deriveScopeV5(raw,{sections,sectionId:'乙'});
+  assert.deepEqual(one.effectiveScope,{searchRestrictions:{prohibitedChannels:['web']}});
+  assert.deepEqual(two.effectiveScope,{});
+  assert.deepEqual(one.taskScope,{});
+  assert.equal(one.evidence[0].sectionId,'甲');
+  assert.equal(one.evidence[0].text,'不得为甲项查网');
+  assert(!two.effectiveText.includes('不得为甲项查网'));
+  assert.deepEqual(deriveScopeV5('如果临时演示，不得为甲项查网').effectiveScope,{});
+  const labeled=sections.map((s,i)=>({...s,id:i?'review':'records'}));
+  assert.deepEqual(deriveScopeV5(raw,{sections:labeled,sectionId:'review'}).effectiveScope,{});
+  assert.deepEqual(deriveScopeV5(raw,{sections:labeled,sectionId:'records'}).effectiveScope,one.effectiveScope);
+});

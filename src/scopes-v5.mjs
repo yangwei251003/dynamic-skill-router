@@ -7,6 +7,7 @@ const local=/第[零〇一二三四五六七八九十百\dA-Za-z]+(?:部(?:分)?
 const heading=/^\s*(?:(?:#{1,6}|[-*])\s*)?(?:第[零〇一二三四五六七八九十百\dA-Za-z]+(?:部(?:分)?|段|节|章|阶段|步)|(?:阶段|部分|步骤)\s*[一二三四五六七八九十\dA-Za-z]|(?:section|part|phase|step)\s+[a-z0-9]+)(?=\s|[：:、，,。]|$)/iu;
 const numberedTask=/^\s*(?:(?:#{1,6}|[-*])\s*)?第[零〇一二三四五六七八九十百\d]+(?:件事|项(?:工作|任务|要求)|个(?:任务|步骤|要求))/u;
 const anaphoric=/为(?:它|此项|此事|这项|这件事|这一项|该项)|for (?:that|this) (?:part|item|task)/iu;
+const namedItem=/为([甲乙丙丁戊己庚辛壬癸a-z]|第[一二三四五六七八九十\d]+)项/iu;
 const conditional=/(?:如果|假如|假设|倘若|一旦|除非|仅当|只有在|若(?!干)|视情况|取决于)|\b(?:if|unless|when|once|hypothetically|provided that)\b/iu;
 const future=/以后|将来|日后|下次|下一次|今后|之后再|\b(?:next time|in (?:the )?future|eventually|on a future run)\b/iu;
 const discussion=/(?:解释|讨论|举例|例如|比如|是否|假想|示例中|模板中|为什么要|询问|提到|曾经|上一次|过去曾|指令写着|以前要求)|\b(?:explain|discuss|whether|hypothetical|for example|used to|previously|last time)\b/iu;
@@ -17,8 +18,10 @@ const writeAction=/(?:另(?:行|外)?|另外|同时|然后|但是|但|再|并|�
 // Each regular expression matches only the evidence to quote back. Conditional,
 // reported, future and explicitly local use are handled separately below.
 const rules=[
+  ['prohibitedChannels','web',/(?:禁止|严禁|不得|不能|不要|勿|请勿)\s*(?:专门|单独|再)?\s*为(?:它|此项|此事|该项|[甲乙丙丁戊己庚辛壬癸a-z]项|第[一二三四五六七八九十\d]+项)\s*(?:查网|搜索网页|检索网页)/giu],
+  ['networkForbidden',true,/(?:禁止|严禁|不得|不能|不要|勿|请勿)\s*(?:专门|单独|再)?\s*为(?:[甲乙丙丁戊己庚辛壬癸a-z]项|第[一二三四五六七八九十\d]+项)\s*(?:联网|上网|访问(?:外部网络|外网))/giu],
   ['networkForbidden',true,/(?:禁止|严禁|不要|不得|勿|请勿)\s*(?:再|专门|单独)?\s*为(?:它|此项|此事|这项|这件事|这一项|该项)\s*(?:访问(?:外部网络|外网)|联网|上网)/giu],
-  ['networkForbidden',true,/(?:全程)?(?:一律|始终|完全)?(?:断开网络|断网)(?![络卡])|(?:禁止|严禁|不得|切勿|请勿|勿|不要|不准|不可|不允许|不能|不再|禁止任何|不)\s*(?:进行|任何|所有|一切|再|主动|直接|额外|私自|使用)?\s*(?:(?:网络|外网|互联网|外部网络|远程网络)(?:访问|连接|请求|调用)|(?:访问|连接|请求|使用)(?:任何|所有|一切)?(?:外部网络|互联网|外网|网络)|(?:联网|上网)(?![搜检查])|对外(?:部)?(?:查询|检索)和访问)|\b(?:no|without|never permit|do not allow|forbid(?:den)?|prohibit(?:ed)?)\s+(?:any |all )?(?:network|internet) (?:access|requests?|connections?)\b|\b(?:do not|never)\s+(?:access|connect to)\s+(?:the )?(?:internet|network)\b/giu],
+  ['networkForbidden',true,/(?:全程)?(?:一律|始终|完全)?(?:断开网络|断网)(?![络卡])|(?:禁止|严禁|不得|切勿|请勿|勿|不要|不准|不可|不允许|不能|不再|禁止任何|不)\s*(?:进行|任何|全部|所有|一切|再|主动|直接|额外|私自|使用)?\s*(?:(?:网络|外网|互联网|外部网络|远程网络)(?:访问|连接|请求|调用)|(?:访问|连接|请求|使用)(?:任何|所有|一切)?(?:外部网络|互联网|外网|网络)|(?:联网|上网)(?![搜检查])|对外(?:部)?(?:查询|检索)和访问)|\b(?:no|without|never permit|do not allow|forbid(?:den)?|prohibit(?:ed)?)\s+(?:any |all )?(?:network|internet) (?:access|requests?|connections?)\b|\b(?:do not|never)\s+(?:access|connect to)\s+(?:the )?(?:internet|network)\b/giu],
   ['readOnly',true,/(?:仅|只)(?:可|能|允许|进行)?\s*读(?:取|阅|查)?(?!写)|(?:以|用)只读(?:模式|方式)|只做(?:只读)?(?:检查|审查|查看)|(?:不(?:要|可|得|允许)?|禁止|请勿|切勿|勿)\s*(?:对任何文件进行)?(?:修改|改动|写入|写回)(?:任何|所有|任何现有的?)文件|\bread[- ]only\b|\b(?:only read|read only)\b/giu],
   ['preserveInputs',true,/(?:保留|保护)(?:全部|所有)?(?:原件|原文件|输入文件|源文件)|(?:勿|请勿|不要|不得|禁止)(?:直接)?(?:改写|修改|覆盖|删除)(?:任何|已给|提供的|用户的|原始)?(?:输入文件|原文件|原件|源文件)|\b(?:preserve|keep intact) (?:the )?(?:originals?|input files?)\b/giu],
   ['sourceScopes','provided-only',/(?:仅|只)(?:能|可|允许)?(?:依据|基于|参考|使用|查阅|用)(?:我|用户|题目|上面|已经)?(?:所给|给定|给出|提供|附上|列出)的?(?:附件|材料|资料|来源|链接|数据|文档|文本)?|\b(?:only|solely) (?:use|consult|cite) (?:the )?(?:provided|supplied|attached) (?:sources?|files?|materials?|documents?)\b/giu],
@@ -120,12 +123,24 @@ export function deriveScopeV5(raw,{sections=[],sectionId}={}) {
         }
         const global=taskWide.test(prefix) && !local.test(prefix.slice(Math.max(0,prefix.search(taskWide))));
         const contained=ranges.find(s=>begin>=s.start && finish<=s.end);
+        const label=namedItem.exec(match[0])?.[1]?.toLowerCase();
+        // Some requests name a section from outside it. An exact, host-supplied
+        // id can bind that restriction; merely mentioning a name never selects it.
+        const addressed=label?ranges.find(s=>s.id.toLowerCase().replace(/项$/u,'')===label ||
+          new RegExp('^\\s*'+label+'项(?:[：:、，,\\s]|(?=[\\p{Script=Han}]))','iu').test(visible.slice(s.start,s.end))):undefined;
+        const owner=addressed??contained;
         const conflictingRead=key==='readOnly' && !global && writeAction.test(str) && !contained;
         let scope='task';
-        if (!global && contained) scope='section';
-        else if (!global && (inSection || regional || conflictingRead || anaphoric.test(match[0]) || ranges.some(s=>begin<s.end && finish>s.start))) scope='unresolved';
+        if (!global && owner) scope='section';
+        else if (!global && (inSection || regional || conflictingRead || label || anaphoric.test(match[0]) || ranges.some(s=>begin<s.end && finish>s.start))) scope='unresolved';
         const quote=raw.slice(begin,finish);
-        evidence.push({key,value,scope,...(scope==='section'?{sectionId:contained.id}:{}),start:begin,end:finish,text:quote});
+        evidence.push({key,value,scope,...(scope==='section'?{sectionId:owner.id}:{}),start:begin,end:finish,text:quote});
+        if (scope==='section') {
+          taskText=mask(taskText,begin,finish);
+          effectiveText=owner.id===selected?.id
+            ?effectiveText.slice(0,begin)+quote+effectiveText.slice(finish)
+            :mask(effectiveText,begin,finish);
+        }
         if (scope==='unresolved') {
           needsSelection=true;
           taskText=mask(taskText,start,end);

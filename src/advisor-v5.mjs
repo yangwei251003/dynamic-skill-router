@@ -58,15 +58,38 @@ function globalSearchScope(text) {
   return {...(networkBan ? {networkForbidden:true} : {}), ...(remoteBan ? {searchRestrictions:{prohibitedChannels:['remote']}} : {})};
 }
 
-function recoveryAdvice(plan, constraints, networkConfirmed) {
+// Recovery queries have a channel and a search string, but no account,
+// repository, calendar, URL or domain filter. A broad network permission
+// alone cannot faithfully represent a source-specific read.
+function recoverySources(text,raw=text) {
+  const channels=new Set();
+  const clauses=taskAssessment(text).activeClauses;
+  const restrictedResource=clauses.some(clause=>/(?:我的|我提供的|给定的?|给出的?|指定的?|这[个份]|此|私有|公司内部|团队内部)\s*(?:[\w.-]+\s*){0,2}(?:仓库|项目|组织|日历|邮箱|文件|链接|网址|网站|域名|工单|账号)|\b(?:my|private|provided|given|specified|this|designated)\s+(?:(?:github|google|outlook)\s+)?(?:repository|repo|org|account|calendar|mailbox|file|url|domain|site)\b/iu.test(clause))
+    || /https?:\/\/[^\s<>]+/iu.test(instructionText(raw));
+  if (restrictedResource) return {channels,bounded:true};
+  for (const clause of clauses) {
+    const searches=/查找|查询|检索|搜索|搜集|搜寻|搜一下|寻找|(?:仓库|商店|市场|网上)找|\b(?:search|look up|look for|find)\b/iu.test(clause);
+    if (!searches) continue;
+    if (/\bgithub\b/iu.test(clause) && /(?:公开|开源).{0,8}(?:仓库|项目)|\b(?:public|open.source)\s+(?:(?:github|git)\s+)?(?:repositories|repos|projects)\b/iu.test(clause)) channels.add('repositories');
+    if (/插件(?:市场|商店)|\bplugin marketplace\b/iu.test(clause)) channels.add('marketplace');
+    if (/公开(?:互联网|网络|网页)|(?:全网|网上|联网)(?:检索|搜索)|(?:检索|搜索)(?:整个)?互联网|\b(?:public web|open web|search the web|search the internet)\b/iu.test(clause)) channels.add('web');
+  }
+  const bounded=channels.size>0 || clauses.some(c=>/(?:在|从|查阅|查看|读取|核对)\s*(?:[\w.-]+\s*)?(?:github|gitlab|google|outlook|日历|邮箱|仓库|官网|文档)|\b(?:github|gitlab|calendar|mailbox)\b/iu.test(c));
+  return {channels,bounded};
+}
+
+function recoveryAdvice(plan, constraints, networkConfirmed, originalSource, currentSource) {
   if (!plan.triggered) return undefined;
   // Use separately filtered concrete channels. Free-form V4 steps can mention
   // remote lookup even after a specific search channel has been ruled out.
-  const restricted = constraints.networkForbidden || constraints.sourceScopes?.includes('provided-only');
+  const restricted = constraints.networkForbidden || Boolean(constraints.sourceScopes?.length)
+    || constraints.allowedActions && !constraints.allowedActions.some(action=>['read','search'].includes(action));
   const queries = restricted || !networkConfirmed ? [] : (plan.searchQueries ?? [])
-    .filter(item => plan.searchTools?.[item.channel])
+    .filter(item => plan.searchTools?.[item.channel] && originalSource.channels.has(item.channel)
+      && (!currentSource.bounded || currentSource.channels.has(item.channel))
+      && (item.channel!=='repositories' || /(?:^|__)github(?:__|_)search_(?:repositories|repos)$/iu.test(plan.searchTools.repositories)))
     .map(item => ({channel:item.channel, tool:plan.searchTools[item.channel], query:item.query}));
-  return {reason:plan.reason, checks:['inspect-permitted-evidence', ...(!restricted && !networkConfirmed ? ['host-check-current-source-scope'] : []), 'verify-original-acceptance'],
+  return {reason:plan.reason, checks:['inspect-permitted-evidence', ...(!restricted && !queries.length ? ['host-check-current-source-scope'] : []), 'verify-original-acceptance'],
     ...(queries.length ? {queries} : {})};
 }
 
@@ -182,8 +205,14 @@ function assessRoute(query, original, options, routeId, kind) {
     }
     if (!result.skills.length && !result.tools.length && !result.onDemand?.length && !recovery.triggered) result.mode = 'native';
   }
-  if (recovery.triggered) result.recovery = recoveryAdvice(recovery, constraints,
-    options.recoveryContext?.networkAllowed === true || constraints.allowedActions?.includes('network') === true);
+  if (recovery.triggered) {
+    const selected=options.sections?.find(s=>s.id===options.sectionId);
+    const sourceRaw=selected?original.slice(selected.start,selected.end):original;
+    const originalSource=recoverySources(segment.effectiveText,sourceRaw);
+    const currentSource=query===originalEvidence?originalSource:recoverySources(stageScope.effectiveText,query);
+    result.recovery=recoveryAdvice(recovery,constraints,
+      options.recoveryContext?.networkAllowed===true || constraints.allowedActions?.includes('network')===true,originalSource,currentSource);
+  }
   return result;
 }
 
