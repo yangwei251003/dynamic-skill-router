@@ -239,10 +239,24 @@ function remember(id, state) {
   sessions.set(id, {...state, expires:now + lifetimeMs});
 }
 
+function manualPins(result) {
+  return new Map(result.skills.filter(skill => skill.hash).map(skill => [skill.id, skill.hash]));
+}
+
+// A model can name the selected skill without retransmitting its SHA-256.
+// Only the current advice in this process, host and project can supply a pin.
+export function routeManualPin(routeId, name, options = {}) {
+  const state = sessions.get(routeId);
+  if (!state || state.expires <= Date.now() || (options.host ?? 'generic') !== state.host ||
+      options.projectRoot !== state.projectRoot) return {found:false,reason:'context-required'};
+  const hash = state.manualPins.get(name);
+  return hash ? {found:true,hash} : {found:false,reason:'skill-not-in-current-advice'};
+}
+
 export function routeTaskV5(query, options = {}) {
   const routeId = randomUUID();
   const result = assessRoute(query, query, options, routeId, 'route');
-  remember(routeId, {original:query, sections:structuredClone(options.sections), catalogRevision:result.catalogRevision, taskScope:structuredClone(options.taskScope ?? {}),
+  remember(routeId, {original:query, manualPins:manualPins(result), sections:structuredClone(options.sections), catalogRevision:result.catalogRevision, taskScope:structuredClone(options.taskScope ?? {}),
     host:options.host ?? 'generic', projectRoot:options.projectRoot, preferredSkillIds:[...(options.preferredSkillIds ?? [])],
     disabledSkillIds:[...(options.disabledSkillIds ?? [])]});
   return result;
@@ -270,7 +284,7 @@ export function continueTaskV5(query, options = {}, kind = 'all') {
     scoped.index = catalogs.get(state.catalogRevision);
   }
   const result = assessRoute(query, original, scoped, options.routeId, kind);
-  remember(options.routeId, {...state, original, sections:structuredClone(sections), catalogRevision:result.catalogRevision ?? state.catalogRevision,
+  remember(options.routeId, {...state, original, manualPins:manualPins(result), sections:structuredClone(sections), catalogRevision:result.catalogRevision ?? state.catalogRevision,
     taskScope:structuredClone(global), preferredSkillIds:[...preferredSkillIds], disabledSkillIds:[...disabledSkillIds]});
   return result;
 }
@@ -283,5 +297,21 @@ export function formatAgentContextV5(result) {
   for (const item of result.onDemand ?? []) lines.push(`catalog-only ${item.id} · ${item.why} · verify before host lease`);
   if (Object.keys(result.constraints ?? {}).length) lines.push(JSON.stringify(result.constraints));
   if (result.recovery) lines.push(JSON.stringify(result.recovery));
+  return lines.join('\n');
+}
+
+/** Model-visible advice. The calling host retains full pins and inventory metadata. */
+export function formatModelAdviceV5(result, {includeRouteId = true} = {}) {
+  const lines = [];
+  if (includeRouteId) lines.push(`[动态技能路由器] ${result.routeId}`);
+  if (result.status || result.reason) lines.push([result.status, result.reason].filter(Boolean).join(' · '));
+  for (const card of result.skills) lines.push(`Skill ${card.id} · ${card.phase} · ${card.why}`);
+  for (const card of result.tools) {
+    lines.push([card.name,card.phase,card.decision,card.why,...card.checks].filter(Boolean).join(' · '));
+  }
+  for (const card of result.onDemand ?? []) lines.push(`仅目录可见 ${card.id} · ${card.why} · 启用前核实`);
+  if (Object.keys(result.constraints ?? {}).length) lines.push('约束 '+JSON.stringify(result.constraints));
+  if (result.recovery) lines.push('恢复 '+JSON.stringify(result.recovery));
+  if (!result.status && result.mode === 'native') lines.push('原生处理');
   return lines.join('\n');
 }

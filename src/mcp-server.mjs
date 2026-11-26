@@ -14,7 +14,7 @@ import { feedbackSummary } from './feedback.mjs';
 import { planWorkItems } from './work-planner.mjs';
 import { routeTaskV4, searchSkills, formatAgentContextV4, taskAssessment } from './advisor-v4.mjs';
 import { discoverCapabilities, adviseCapabilities } from './capabilities-v4.mjs';
-import {routeTaskV5, continueTaskV5, formatAgentContextV5} from './advisor-v5.mjs';
+import {routeTaskV5, continueTaskV5, formatAgentContextV5, formatModelAdviceV5, routeManualPin} from './advisor-v5.mjs';
 import {planRecovery} from './recovery-v4.mjs';
 import { discoverSkills, resolveDiscoveredSkill } from './discovery-v4.mjs';
 import { reportOutcomeSchema, recordOutcomeV4 } from './feedback-v4.mjs';
@@ -46,7 +46,7 @@ const capabilityFields = {
 const v5Fields = {
   sections:z.array(z.object({id:z.string().min(1).max(80),start:z.number().int().nonnegative(),end:z.number().int().positive()})).max(16).optional().describe('Host-verified section offsets in the original request, expressed in UTF-16 code units.'),
   sectionId:z.string().min(1).max(80).optional().describe('The host explicitly chooses the current section.'),
-  v5Output:z.enum(['text','structured','compatible']).optional().describe('Use structured for hosts which read structuredContent directly.'),
+  v5Output:z.enum(['model','text','structured','compatible']).optional().describe('model returns compact advice for a model; structured returns the full object to host code.'),
   contractVersion:z.union([z.literal(3), z.literal(4), z.literal(5)]).optional(),
   taskScope:capabilityFields.invocationContext.describe('V5 task-wide restrictions; invocationContext applies only to the current call.'),
   preferredSkillIds:z.array(z.string().min(1)).max(64).optional().describe('Only preferences explicitly stated by the user.'),
@@ -57,6 +57,7 @@ const v5Continuation = {...v5Fields,
   revisedRequest:z.string().min(1).max(65536).optional().describe('Complete revised user request, including all still-applicable restrictions.'),
 };
 function asV5(value, mode = 'compatible') {
+  if (mode === 'model') return {content:[{type:'text',text:formatModelAdviceV5(value)}]};
   const content = mode === 'structured' ? [] : [{type:'text',text:formatAgentContextV5(value)}];
   return mode === 'text' ? {content} : {content, structuredContent:value};
 }
@@ -174,9 +175,18 @@ function createServer() {
   server.registerTool('get_skill', {
     title: '读取已选技能',
     description: '读取技能全文。V4 请传候选卡 contentHash 作为 expectedContentHash 核对版本；变化时返回 content-hash-mismatch，重新评估后读取。歧义名称返回候选，读取不执行脚本。',
-    inputSchema: z.object({name: z.string().min(1), contractVersion: z.union([z.literal(3), z.literal(4), z.literal(5)]).optional().default(3), purpose: z.enum(['consult', 'adapt', 'execute']).optional().default('consult'), expectedContentHash: z.string().regex(/^[a-f0-9]{64}$/i).optional(), ...discoveryFields}),
-  }, async ({name, contractVersion, purpose, expectedContentHash, ...options}) => {
+    inputSchema: z.object({name: z.string().min(1), contractVersion: z.union([z.literal(3), z.literal(4), z.literal(5)]).optional().default(3), purpose: z.enum(['consult', 'adapt', 'execute']).optional().default('consult'), expectedContentHash: z.string().regex(/^[a-f0-9]{64}$/i).optional(), routeId:z.string().min(1).optional().describe('V5 model output: use the current route and exact skill id to verify the stored manual hash.'), ...discoveryFields}),
+  }, async ({name, contractVersion, purpose, expectedContentHash, routeId, ...options}) => {
     if (contractVersion === 4 || contractVersion === 5) {
+      const useRoutePin = contractVersion === 5 && routeId !== undefined;
+      if (useRoutePin) {
+        const pin = routeManualPin(routeId, name, options);
+        if (!pin.found) return asResult(pin);
+        if (expectedContentHash && expectedContentHash.toLowerCase() !== pin.hash) {
+          return asResult({found:false,reason:'content-hash-mismatch'});
+        }
+        expectedContentHash = pin.hash;
+      }
       const resolved = resolveDiscoveredSkill(name, discoverSkills(options));
       if (!resolved.found) return asResult(resolved);
       const {skill} = resolved;
@@ -185,6 +195,10 @@ function createServer() {
         const bytes = fs.readFileSync(skillFile);
         const contentHash = createHash('sha256').update(bytes).digest('hex');
         if (expectedContentHash && contentHash !== expectedContentHash.toLowerCase()) return asResult({found: false, id: skill.id, reason: 'content-hash-mismatch', expectedContentHash, contentHash, action: 'Re-evaluate the changed manual before reading or applying it.'});
+        if (useRoutePin) {
+          return {content:[{type:'text',text:bytes.toString('utf8')}],
+            structuredContent:{found:true,id:skill.id,path:skillFile,contentHash,purpose}};
+        }
         return asResult({found: true, id: skill.id, nameZh: skill.nameZh, path: skillFile, purpose, sourceId: skill.sourceId, contentHash, parentId: skill.parentId, availability: skill.availability, content: bytes.toString('utf8')});
       }
       catch (error) { return asResult({found: false, id: skill.id, reason: 'skill-unreadable-or-removed', error: error.message}); }

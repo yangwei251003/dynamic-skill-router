@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
-import { routeTaskV5, continueTaskV5 } from '../src/advisor-v5.mjs';
+import { routeTaskV5, continueTaskV5, formatModelAdviceV5 } from '../src/advisor-v5.mjs';
 import { ROUTER_ROOT } from '../src/paths.mjs';
 
 const index = {revision:'scope-fixture', skills:[]};
@@ -18,6 +18,20 @@ test('native route avoids inspecting catalogs, including broken ones', () => {
   assert.equal(result.mode,'native');
   assert.deepEqual(result.skills,[]);
   assert.equal(result.catalogRevision,undefined);
+});
+
+test('compact model advice retains actionable scope, checks and recovery without transport metadata', () => {
+  const result = {routeId:'example-route',mode:'consult',catalogRevision:'private-revision',
+    skills:[{id:'sample',why:'requested',phase:'design',hash:'a'.repeat(64)}],
+    tools:[{name:'viewer',phase:'validation',decision:'inspect-schema-only',why:'read',checks:['verify-read-effects']}],
+    onDemand:[{id:'optional-app',why:'design'}],
+    constraints:{networkForbidden:true,preserveInputs:true},recovery:{checks:['inspect-permitted-evidence']}};
+  const text = formatModelAdviceV5(result,{includeRouteId:false});
+  for (const token of ['sample','requested','design','viewer','inspect-schema-only','verify-read-effects','optional-app',
+    'networkForbidden','preserveInputs','inspect-permitted-evidence']) assert.ok(text.includes(token), token);
+  for (const token of ['private-revision',result.skills[0].hash,result.routeId]) assert.ok(!text.includes(token),token);
+  assert.ok(formatModelAdviceV5(result).includes(result.routeId));
+  assert.equal(formatModelAdviceV5({mode:'native',skills:[],tools:[]},{includeRouteId:false}),'原生处理');
 });
 
 test('global restrictions survive stage requests and recovery; local restrictions expire', () => {
@@ -128,6 +142,22 @@ test('stdio V3/V4/V5 coexist and V5 can continue across actual RPCs', async () =
     assert.deepEqual(lean.content,[]);
     assert.equal(lean.structuredContent.mode,'native');
     assert.equal(reply.structuredContent.skills.length,0);
+    const model = await call('route_task',{contractVersion:5,host:'generic',query:'使用 example-code-review 审查代码',v5Output:'model'});
+    const hint = model.content[0].text;
+    const id = hint.match(/\b[0-9a-f-]{36}\b/u)[0];
+    assert.equal(model.structuredContent,undefined);
+    assert.match(hint,/example-code-review/u);
+    assert.doesNotMatch(hint,/[a-f0-9]{64}/u);
+    const selected = {contractVersion:5,host:'generic',routeId:id,name:'example-code-review'};
+    const manual = await call('get_skill',selected);
+    assert.equal(manual.structuredContent.found,true);
+    assert.match(manual.content[0].text,/# 代码审查示例/u);
+    assert.equal(manual.structuredContent.content,undefined);
+    assert.equal((await call('get_skill',{...selected,expectedContentHash:'0'.repeat(64)})).structuredContent.found,false);
+    assert.equal((await call('get_skill',{...selected,host:'codex'})).structuredContent.reason,'context-required');
+    assert.equal((await call('get_skill',{...selected,name:'example-static-site'})).structuredContent.reason,'skill-not-in-current-advice');
+    await call('search_skills',{contractVersion:5,host:'generic',routeId:id,revisedRequest:'1+1',query:'1+1',v5Output:'model'});
+    assert.equal((await call('get_skill',selected)).structuredContent.found,false);
     const args = {query:'检查',routeId:reply.structuredContent.routeId,contractVersion:5,host:'generic',recoveryContext:gap};
     assert.equal((await call('plan_recovery',args)).structuredContent.recovery.reason,'low-confidence');
   } finally {await client.close();}
