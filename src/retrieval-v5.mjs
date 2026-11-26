@@ -81,6 +81,38 @@ function tokens(text) {
   return found;
 }
 
+// A declared column is data. Retain the same word wherever it is used as an
+// independent task object, and leave the original request intact for scope and
+// explicitly named skills.
+function lexicalEvidence(active, clauses) {
+  if (!/\b(?:csv|sql|sqlite)\b/u.test(active)) return active;
+  const fields = new Set();
+  let text = clauses.join(',');
+  if (/\bcsv\b/u.test(active)) {
+    text = text.replace(/(?:列名|字段名|表头|\bcolumns?\b|\bheaders?\b)\s*(?:依次|分别)?\s*(?:为|是|are|named)?\s*[:：]?\s*([a-z_]\w*(?:\s*[,、]\s*[a-z_]\w*)+)(?=\s*[,、]|$)/gu, (_, list) => {
+      for (const field of list.split(/\s*[,、]\s*/u)) fields.add(field);
+      return ' ';
+    });
+  }
+  if (/\b(?:sql|sqlite)\b/u.test(active)) {
+    text = text.replace(/(?:表\s*|\btable\s+)[a-z_]\w*\s*\(([^()]{1,600})\)/gu, (declaration, body) => {
+      const columns = body.split(',').map(column => /^\s*([a-z_]\w*)\s+(?:text|int(?:eger)?|real|numeric|blob|boolean|date|timestamp)\b/u.exec(column));
+      if (columns.some(column => !column)) return declaration;
+      for (const column of columns) fields.add(column[1]);
+      return ' ';
+    });
+  }
+  if (!fields.size) return active;
+  // Only erase later references with explicit column/value/grouping syntax.
+  const reference = /\b([a-z_]\w*)\b(?=\s*(?:字段|列|(?:是|为)\s*(?:空|字符串)|\b(?:column|field|is (?:null|empty))\b))|(?:不同|按)\s*\b([a-z_]\w*)\b(?=\s*(?:分开|分组|汇总|排序|升序|降序))/gu;
+  text = text.replace(reference, (match, value, group) => fields.has(value ?? group) ? ' ' : match);
+  return text.replaceAll(',', ' ').replace(/https?:\/\/[^\s<>。，！？；]+/giu,' ');
+}
+
+// Bridge an operative Chinese instruction to English browser manuals even
+// when the request contains no English identifier for that object.
+const browserAction = /^(?:(?:请你?|帮我|然后|并且?|同时|接着|还要|再|实际|直接)\s*)*(?:(?:打开|启动|操作|操控|使用|切换到)\s*(?:本地|现有|当前|系统)?浏览器|在浏览器(?:中|里)\s*(?:打开|截图|展示|操作))/u;
+
 // A changed revision can reorder or suppress records and must rebuild its
 // postings. Reuse tokenization of unchanged *routing metadata*. Atomic keys
 // encode the three weighted fields, never paths or a whole manual body.
@@ -179,9 +211,9 @@ function blockedByScope(doc, constraints, negative, webSearchBanned) {
 const actionWords = /生成|制作|绘制|画|创建|修复|排查|开发|设计|编写|编辑|分析|查找|检索|搜索|转换|翻译|调试|检查|优化|导出|转写|拆分|合并|处理|对比|升级|审查|核实|搭建|查阅|提取|核对|计算|\b(?:build|create|make|write|edit|fix|debug|audit|check|export|convert|review|compare|transcribe|search|analy[sz]e|generate|translate|assemble|merge|split|extract|design|optimi[sz]e|calculate|upgrade)\b/iu;
 const genericTopics = new Set(['@photo','@video','@web','@audio','@database','@slides','@document','@spreadsheet']);
 const metaTopics = new Set(['router','@router','inventory','@inventory']);
-const negation = /不要|禁止|请勿|严禁|禁用|不使用|不调用|不用|不采用|\b(?:do not|never|without|avoid)\b/iu;
+const negation = /不要|禁止|请勿|严禁|禁用|不使用|不调用|不用|不采用|不得(?=\s*(?:使用|调用|采用|启用|加载))|\b(?:do not|never|without|avoid)\b/iu;
 const future = /以后|将来|下次|届时|\b(?:later|eventually|in future)\b/iu;
-const negativeTool = /(?:不要|禁止|请勿|严禁|不(?:再)?|别)\s*(?:使用|调用|采用|启用|加载)|(?:禁用|不用)|\b(?:do not use|never use|without|avoid)\b/iu;
+const negativeTool = /(?:不要|不得|禁止|请勿|严禁|不(?:再)?|别)\s*(?:使用|调用|采用|启用|加载)|(?:禁用|不用)|\b(?:do not use|never use|without|avoid)\b/iu;
 
 // Named objects can be quoted in ordinary prose, while source quotations and
 // quoted instructions must stay inert. Accept only short noun-like titles in
@@ -256,8 +288,10 @@ export function retrieveSkillsV5(index, query, options={}) {
   const preferred = new Set(asList(options.preferredSkillIds).map(normalize));
   const matches = new Map();
   const add = n => {if (!matches.has(n)) matches.set(n, []); return matches.get(n);};
-  const queryTerms = tokens(active);
   const evidenceClauses = assessment.activeClauses.map(normalize);
+  const operativeBrowser = evidenceClauses.some(clause => browserAction.test(clause));
+  const lexical = lexicalEvidence(active,evidenceClauses) + (operativeBrowser ? ' browser' : '');
+  const queryTerms = tokens(lexical);
   const purposes = artifactPurposes(evidenceClauses);
   for (const purpose of purposes) for (const term of purpose.terms) queryTerms.add(term);
   for (const hint of asList(options.taskContext?.retrievalHints).slice(0,6)) {
@@ -316,9 +350,9 @@ export function retrieveSkillsV5(index, query, options={}) {
     const matchedConcepts = hits.filter(h => h.term.startsWith('@'));
     const filtered = hits.filter(h => h.term.startsWith('@') || !matchedConcepts.some(c => concepts.get(c.term.slice(1)).includes(h.term)));
     const identity = filtered.filter(h => h.weight===3);
-    const literalTrigger = doc.triggers.find(t => t.length >= 3 && literal(active,t) && tokens(t).size &&
+    const literalTrigger = doc.triggers.find(t => t.length >= 3 && literal(lexical,t) && tokens(t).size &&
       (/[a-z0-9]/u.test(t) || t.length >= 4));
-    const exactIdentity = doc.names.some(name => name.length>=3 && !stop.has(name) && literal(active,name));
+    const exactIdentity = doc.names.some(name => name.length>=3 && !stop.has(name) && literal(lexical,name));
     const paired = taskPurposeMatches(doc.skill,{...assessment,activeText:active}).filter(p =>
       (p.group!=='paper-analysis' || !queryTerms.has('@router')) &&
       (p.group!=='presentation-work' || doc.fields.get('@slides')>=2));

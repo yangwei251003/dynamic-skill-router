@@ -53,6 +53,12 @@ export function primaryProducer(doc,role) {
 // unit or subject on its own does not request that operation.
 export function unrequestedSpecialization(doc, purposes, text) {
   const title = String(doc.skill.nameZh || doc.skill.name || doc.skill.id).toLowerCase();
+  if (/\bjson[-_ ]canvas\b/u.test(doc.identity) && /\bjson\b/u.test(text)) {
+    const canvas = /\bcanvas\b|画布|思维导图|\bmind[- ]?map\b/iu.test(text);
+    const board = /\bobsidian\b/iu.test(text) &&
+      /白板|关系图|节点|连线|相连的卡片|\b(?:whiteboards?|boards?|graphs?|nodes?|edges?|linked cards?)\b/iu.test(text);
+    if (!canvas && !board) return true;
+  }
   if (purposes.some(p=>p.key==='image-slides') && /image[-_ ]?(?:2|to)[-_ ]?ppt|图片转.{0,5}(?:ppt|可编辑)/iu.test(title) &&
       !/(?:逆向|还原|重建|转成可编辑|转换为可编辑|reconstruct)/iu.test(text)) return true;
   if (purposes.some(p=>p.key==='vector') && /(?:video|motion|animation)/u.test(title) &&
