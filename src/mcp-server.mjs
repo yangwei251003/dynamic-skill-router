@@ -44,6 +44,8 @@ const capabilityFields = {
   capabilityLimit:z.number().int().min(1).max(10).optional(),
 };
 const v5Fields = {
+  sections:z.array(z.object({id:z.string().min(1).max(80),start:z.number().int().nonnegative(),end:z.number().int().positive()})).max(16).optional().describe('Host-verified section offsets in the original request, expressed in UTF-16 code units.'),
+  sectionId:z.string().min(1).max(80).optional().describe('The host explicitly chooses the current section.'),
   v5Output:z.enum(['text','structured','compatible']).optional().describe('Use structured for hosts which read structuredContent directly.'),
   contractVersion:z.union([z.literal(3), z.literal(4), z.literal(5)]).optional(),
   taskScope:capabilityFields.invocationContext.describe('V5 task-wide restrictions; invocationContext applies only to the current call.'),
@@ -105,12 +107,12 @@ function createServer() {
   server.registerTool('search_skills', {
     title: '按阶段查找技能手册',
     description: '沿用已有 routeId，在阶段变化或出现能力缺口时只读检索手册。候选是参考材料，由主模型判断是否完整查阅和采用。',
-    inputSchema: z.object({query: z.string().min(1), routeId: z.string().min(1), ...v5Continuation, ...discoveryFields, ...capabilityFields,...recoveryFields,
+    inputSchema: z.object({query: z.string().min(1), routeId: z.string().min(1), ...v5Continuation, ...discoveryFields, host:hostSchema.optional(), ...capabilityFields,...recoveryFields,
       source: z.string().optional(), domain: z.string().optional(), phase: z.string().optional(),
       qualityProfile:z.enum(['economy','balanced','quality']).optional(),currentModel:z.string().optional(),limit: z.number().int().min(1).max(30).optional(), taskContext: taskContextSchema.optional(), runtimeCapabilities: runtimeCapabilitiesSchema.optional(),
       responseDetail: z.enum(['compact', 'full']).optional().default('compact'), useFeedback: z.boolean().optional().default(true),
     }),
-  }, async ({query, ...options}) => options.contractVersion === 5 ? asV5(continueTaskV5(query, options, 'skills'),options.v5Output) : asResult(searchSkills(query, options)));
+  }, async ({query, ...options}) => options.contractVersion === 5 ? asV5(continueTaskV5(query, options, 'skills'),options.v5Output) : asResult(searchSkills(query, {...options,host:options.host ?? 'generic'})));
 
   server.registerTool('scan_capabilities', {
     title:'扫描插件、MCP 与当前工具',
@@ -126,14 +128,14 @@ function createServer() {
     title:'按任务阶段选择插件与 MCP',
     description:'复用 routeId，在阶段变化或能力缺口时挑选确实有帮助的插件/MCP/工具，返回调用时机、收益、范围检查及精确工具名。主 Agent 核对真实输入和既有授权后调用；路由器不代执行业务动作。',
     annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false},
-    inputSchema:z.object({query:z.string().min(1),routeId:z.string().min(1),...v5Continuation,...discoveryFields,...capabilityFields,...recoveryFields,runtimeCapabilities:runtimeCapabilitiesSchema.optional(),taskContext:taskContextSchema.optional(),phase:z.enum(['discovery','planning','design','implementation','validation','delivery']).optional()}),
-  }, async ({query,routeId,...options})=>{if(options.contractVersion===5)return asV5(continueTaskV5(query,{...options,routeId},'tools'),options.v5Output);const task={...taskAssessment(query,options.taskContext),rawText:query};return asResult({routeId,...adviseCapabilities(task,options),recoveryPlan:planRecovery({...task,rawText:query},options)});});
+    inputSchema:z.object({query:z.string().min(1),routeId:z.string().min(1),...v5Continuation,...discoveryFields,host:hostSchema.optional(),...capabilityFields,...recoveryFields,runtimeCapabilities:runtimeCapabilitiesSchema.optional(),taskContext:taskContextSchema.optional(),phase:z.enum(['discovery','planning','design','implementation','validation','delivery']).optional()}),
+  }, async ({query,routeId,...options})=>{if(options.contractVersion===5)return asV5(continueTaskV5(query,{...options,routeId},'tools'),options.v5Output);options.host ??= 'generic';const task={...taskAssessment(query,options.taskContext),rawText:query};return asResult({routeId,...adviseCapabilities(task,options),recoveryPlan:planRecovery({...task,rawText:query},options)});});
 
   server.registerTool('plan_recovery',{
     title:'遇阻后检索资源与补足能力',
     description:'复用 routeId，低成本判断遇阻、低信心、用户否定效果后的行动顺序。返回必须查证的条件、公开检索词、真实可用搜索入口、工具安装条件和回到原任务的验收步骤。不联网、不安装、不执行外部动作；由主 Agent 主动落实。',
     annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false},
-    inputSchema:z.object({query:z.string().min(1),routeId:z.string().min(1),...v5Continuation,...discoveryFields,...recoveryFields,...capabilityFields,runtimeTools:z.array(runtimeToolSchema).max(3000).optional(),runtimeCapabilities:runtimeCapabilitiesSchema.optional(),taskContext:taskContextSchema.optional()}),
+    inputSchema:z.object({query:z.string().min(1),routeId:z.string().min(1),...v5Continuation,...discoveryFields,host:hostSchema.optional(),...recoveryFields,...capabilityFields,runtimeTools:z.array(runtimeToolSchema).max(3000).optional(),runtimeCapabilities:runtimeCapabilitiesSchema.optional(),taskContext:taskContextSchema.optional()}),
   },async ({query,routeId,...options})=>options.contractVersion===5?asV5(continueTaskV5(query,{...options,routeId},'recovery'),options.v5Output):asResult({routeId,...planRecovery({...taskAssessment(query,options.taskContext),rawText:query},options)}));
 
   server.registerTool('plan_agents', {

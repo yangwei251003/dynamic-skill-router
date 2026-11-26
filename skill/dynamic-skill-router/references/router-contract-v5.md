@@ -32,6 +32,8 @@ npm run test:all
 
 `taskScope` 表示整项任务持续适用的限制，`invocationContext` 表示当前阶段。两者取交集。用户更改要求后，宿主可传 `revisedRequest`，内容应完整反映新的用户要求及仍适用的限制，并重传相应 `taskScope`。恢复建议中涉及远程查询时，宿主须已核实当前的联网范围。宿主仍需从原文判定分部和条件限制。
 
+当同一请求各部分有不同的资料范围，宿主可用 `sections: [{id,start,end}]` 确认原文中的 UTF-16 半开区间，并为当前调用传入一个 `sectionId`。确认过的分段可在同一任务复用；每次由宿主选择当前部分。适用范围尚未确定时返回 `scope-selection-required`。明确的全任务限制继续约束每一部分。只读场景下若工具名与读取动作相符，而运行时尚未声明只读效果，`inspect-schema-only` 仅提示检查接口；核实效果后再决定是否调用。
+
 一次性 CLI 适合单次查询。多阶段 CLI 调试使用 `node src/cli.mjs session-v5`，将包含 `{query,options}` 的 JSON 数组从标准输入传入，各元素顺序处理。连续启动两个 CLI 进程会得到两个独立的内存状态。
 
 支持直接读取 MCP 结构结果的宿主可以选择 `v5Output: "structured"`，文本客户端可选择 `"text"`，缺省返回简短文本和结构结果。三种方式都不包含完整手册。

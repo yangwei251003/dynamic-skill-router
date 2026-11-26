@@ -8,6 +8,7 @@ import { planRecovery, useFastPath } from './recovery-v4.mjs';
 import { retrieveSkillsV5 } from './retrieval-v5.mjs';
 import { findOnDemand } from './on-demand-v5.mjs';
 import { matchRegisteredTools } from './tool-matching-v5.mjs';
+import { deriveScopeV5 } from './scopes-v5.mjs';
 
 // Process-local to one stdio host. No prompts, runtime inventories or preferences go to disk.
 const sessions = new Map();
@@ -73,9 +74,16 @@ function toolAdvice(task, options, constraints) {
   const inventory = options.capabilityIndex ?? discoverCapabilities(options);
   const result = adviseCapabilities(task, {...options, capabilityIndex:inventory, capabilityLimit:10});
   const visibleNames = new Set(inventory.capabilities.filter(entry => entry.kind==='tool' && entry.callable===true).map(entry => entry.name));
-  const gatedNames = new Set(result.candidates.filter(card=>['skip','defer'].includes(card.decision)).map(card=>card.name));
+  const prior = new Map(result.candidates.map(card=>[card.name,card]));
   const directMatches = matchRegisteredTools(task, options, constraints)
-    .filter(card=>visibleNames.has(card.name) && !gatedNames.has(card.name));
+    .filter(card=>{
+      if (!visibleNames.has(card.name)) return false;
+      const earlier = prior.get(card.name);
+      if (!earlier || !['skip','defer'].includes(earlier.decision)) return true;
+      return earlier.decision==='defer' && card.decision==='inspect-schema-only'
+        && earlier.gates.includes('read-effects-unverified')
+        && !earlier.gates.some(gate=>['different-specified-provider','action-not-allowed-by-host','different-task-phase'].includes(gate));
+    });
   const consultations = (result.capabilityConsultations ?? []).filter(card =>
     ['consult','check-scope'].includes(card.decision) && card.availability?.callable === true)
     .map(card => ({...card, id:'tool:'+card.name, kind:'tool', explicit:true,
@@ -100,14 +108,30 @@ function assessRoute(query, original, options, routeId, kind) {
   if (typeof query !== 'string' || !query.trim() || query.length > 65536) {
     throw new TypeError('V5 requires a nonempty request of at most 65536 characters');
   }
-  const evidenceText = query === original ? original : original + '\n' + query;
+  const segment = deriveScopeV5(original,{sections:options.sections,sectionId:options.sectionId});
+  const stageScope = query === original ? segment : deriveScopeV5(query);
+  if (segment.status !== 'ready' || stageScope.status !== 'ready') {
+    return {contractVersion:5,routeId,status:'scope-selection-required',mode:'scope-check',skills:[],tools:[],
+      constraints:visibleScope(invocationConstraints({}, {invocationContext:intersectScope(intersectScope(segment.taskScope,stageScope.taskScope),
+        intersectScope(options.taskScope,options.invocationContext))})),
+      reason:'Host must identify the applicable portion of the original request before suggesting a business action.'};
+  }
+  if (options.sectionId && query === original) query = segment.effectiveText;
+  const originalEvidence = options.sectionId ? segment.effectiveText : original;
+  const evidenceText = query === originalEvidence ? originalEvidence : originalEvidence + '\n' + query;
   const task = {...taskAssessment(query, options.taskContext), rawText:evidenceText};
+  const applicableText = query === originalEvidence ? segment.effectiveText : stageScope.effectiveText;
+  const liveAssessment = applicableText.trim() === query.trim() ? task : taskAssessment(applicableText);
+  task.inferredConstraints = liveAssessment.inferredConstraints ?? {readOnly:liveAssessment.readOnly};
+  task.readOnly = liveAssessment.readOnly;
   const phase = options.phase || options.invocationContext?.phase;
-  const initialTask = query === original ? task : {...taskAssessment(original), rawText:original};
+  const taskWideText = segment.taskText;
+  const initialTask = taskWideText.trim() === query.trim() ? task : {...taskAssessment(taskWideText), rawText:taskWideText};
   const initialScope = visibleScope(invocationConstraints(initialTask));
-  const rawScope = intersectScope(initialScope, globalSearchScope(original));
+  const rawScope = intersectScope(intersectScope(initialScope, globalSearchScope(taskWideText)),segment.effectiveScope);
   const currentScope = intersectScope(options.taskScope, options.invocationContext);
-  const invocationContext = {...intersectScope(intersectScope(rawScope, globalSearchScope(query)), currentScope),
+  const followup = stageScope.effectiveScope;
+  const invocationContext = {...intersectScope(intersectScope(intersectScope(rawScope, globalSearchScope(query)),followup), currentScope),
     ...(phase ? {phase} : {})};
   const instructions = instructionText(evidenceText);
   const explanationRequested = /(?:只(?:需|要)?|仅(?:需|要)?)\s*(?:用文字|简要|口头|写一段)?\s*(?:写|说明|解释|评述|评价|评论|比较|讨论|讲解|分析)|\bonly (?:explain|assess|describe|compare|discuss)\b/iu.test(instructions);
@@ -135,7 +159,7 @@ function assessRoute(query, original, options, routeId, kind) {
         catalogs.set(index.revision, index);
         if (catalogs.size > 3) catalogs.delete(catalogs.keys().next().value);
       }
-      result.skills = retrieveSkillsV5(index, query, {...scoped, phase, originalRequest:original})
+      result.skills = retrieveSkillsV5(index, query, {...scoped, phase, originalRequest:originalEvidence})
         .filter(card => !exactToolProhibited(evidenceText, card.id) && !exactToolProhibited(evidenceText, card.id.split(':').at(-1)));
     }
     if (kind !== 'skills' && kind !== 'recovery') {
@@ -174,8 +198,9 @@ function remember(id, state) {
 export function routeTaskV5(query, options = {}) {
   const routeId = randomUUID();
   const result = assessRoute(query, query, options, routeId, 'route');
-  remember(routeId, {original:query, catalogRevision:result.catalogRevision, taskScope:structuredClone(options.taskScope ?? {}),
-    host:options.host ?? 'generic', projectRoot:options.projectRoot, preferredSkillIds:[...(options.preferredSkillIds ?? [])]});
+  remember(routeId, {original:query, sections:structuredClone(options.sections), catalogRevision:result.catalogRevision, taskScope:structuredClone(options.taskScope ?? {}),
+    host:options.host ?? 'generic', projectRoot:options.projectRoot, preferredSkillIds:[...(options.preferredSkillIds ?? [])],
+    disabledSkillIds:[...(options.disabledSkillIds ?? [])]});
   return result;
 }
 
@@ -192,15 +217,17 @@ export function continueTaskV5(query, options = {}, kind = 'all') {
   const original = options.revisedRequest ?? state.original;
   const global = options.revisedRequest ? (options.taskScope ?? {}) : intersectScope(state.taskScope, options.taskScope);
   const preferredSkillIds = options.preferredSkillIds ?? state.preferredSkillIds;
-  const scoped = {...options, host:state.host, projectRoot:state.projectRoot, taskScope:global, preferredSkillIds};
+  const disabledSkillIds = options.revisedRequest ? (options.disabledSkillIds ?? []) : union(state.disabledSkillIds,options.disabledSkillIds);
+  const sections = options.sections ?? (options.revisedRequest ? undefined : state.sections);
+  const scoped = {...options, sections, host:state.host, projectRoot:state.projectRoot, taskScope:global, preferredSkillIds,disabledSkillIds};
   // An explicit echo pins only this route's earlier snapshot. A newly supplied inventory wins.
   if (!options.index && options.catalogRevision && options.catalogRevision === state.catalogRevision
       && options.runtimeSkills === undefined && !options.force && !options.sources && !options.registry) {
     scoped.index = catalogs.get(state.catalogRevision);
   }
   const result = assessRoute(query, original, scoped, options.routeId, kind);
-  remember(options.routeId, {...state, original, catalogRevision:result.catalogRevision ?? state.catalogRevision,
-    taskScope:structuredClone(global), preferredSkillIds:[...preferredSkillIds]});
+  remember(options.routeId, {...state, original, sections:structuredClone(sections), catalogRevision:result.catalogRevision ?? state.catalogRevision,
+    taskScope:structuredClone(global), preferredSkillIds:[...preferredSkillIds], disabledSkillIds:[...disabledSkillIds]});
   return result;
 }
 
