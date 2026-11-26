@@ -6,7 +6,7 @@ import {fileURLToPath} from 'node:url';
 import {GLOBAL_ROOT, LOG_ROOT, REGISTRY_PATH, ROUTER_ROOT, SKILLS_ROOT} from './paths.mjs';
 import {normalize} from './registry.mjs';
 
-const CONFIG_PATH = path.join(ROUTER_ROOT, 'config', 'skill-sources.json');
+const CONFIG_PATH = process.env.SKILL_ROUTER_SOURCES || path.join(ROUTER_ROOT, 'config', 'skill-sources.json');
 const SKIP = new Set(['.git', 'node_modules', '__pycache__']);
 const hash = (value) => createHash('sha256').update(value).digest('hex');
 const unique = (values) => [...new Set(values.filter(Boolean))];
@@ -18,6 +18,8 @@ const indexCache = new Map();
 // invalidated the persisted index on every plugin activation.
 const VOLATILE_WATCH = /(^|[\\/])(?:\.in_use|\.last_inuse_sweep|__pycache__|\.pytest_cache|\.DS_Store|Thumbs\.db|desktop\.ini)([\\/]|$)/i;
 const WATCH_HASH_LIMIT = 64 * 1024;
+const manifestCache = new Map();
+const MAX_MANIFESTS = 4096;
 
 // Physical identity of a directory. dev:ino is what realpathSync resolved to for the
 // junctions this router walks (verified on this host), at roughly a sixth of the cost;
@@ -37,7 +39,7 @@ function identityFromStat(stat, target) {
 function fingerprint(file) {
   try {
     const stat = fs.statSync(file, {bigint: true});
-    return `${stat.mtimeNs}:${stat.size}:${stat.ino}`;
+    return `${stat.mtimeNs}:${stat.ctimeNs}:${stat.size}:${stat.ino}`;
   } catch { return 'missing'; }
 }
 
@@ -47,6 +49,8 @@ function contentSignature(file) {
   try {
     const stat = fs.statSync(file, {bigint: true});
     if (!stat.isFile() || stat.size > BigInt(WATCH_HASH_LIMIT)) return null;
+    const previous = manifestCache.get(pathKey(file));
+    if (previous && previous.signature === fingerprint(file)) return previous.digest;
     return hash(fs.readFileSync(file, 'utf8'));
   } catch { return null; }
 }
@@ -115,6 +119,25 @@ function parseFrontmatter(text) {
     result[field[1]] = value.replace(/^['"]|['"]$/g, '');
   }
   return result;
+}
+
+// Store only fields needed by discovery; keep the body out of the resident index.
+function readManifest(file) {
+  const key = pathKey(file);
+  const signature = fingerprint(file);
+  const previous = manifestCache.get(key);
+  if (previous && previous.signature === signature) return previous;
+  const bytes = fs.readFileSync(file);
+  const body = bytes.toString('utf8');
+  const manifest = {signature, digest:hash(bytes), length:body.length, empty:!body.trim(),
+    meta:parseFrontmatter(body), firstLine:body.replace(/^---[\s\S]*?---\s*/, '').split(/\r?\n/)
+      .find(line => line.trim())?.replace(/^#+\s*/, '')};
+  // A concurrent replacement will force another read on the next discovery.
+  if (signature === fingerprint(file)) {
+    manifestCache.set(key, manifest);
+    if (manifestCache.size > MAX_MANIFESTS) manifestCache.delete(manifestCache.keys().next().value);
+  }
+  return manifest;
 }
 
 function variables(projectRoot) {
@@ -433,19 +456,19 @@ export function discoverSkills(options = {}) {
     });
     const chosen = group[0];
     const skillFile = path.join(chosen.path, 'SKILL.md');
-    let skillText;
-    try { skillText = fs.readFileSync(skillFile, 'utf8'); } catch (error) {
+    let manifest;
+    try { manifest = readManifest(skillFile); } catch (error) {
       coverage.invalid++;
       coverage.entries.push({sourceId: chosen.source.id, path: chosen.path, included: false, reason: 'unreadable-manifest'});
       errors.push(`${skillFile}: ${error.message}`);
       continue;
     }
-    if (!skillText.trim()) {
+    if (manifest.empty) {
       coverage.invalid++;
       coverage.entries.push({sourceId: chosen.source.id, path: chosen.path, included: false, reason: 'empty-manifest'});
       continue;
     }
-    const meta = parseFrontmatter(skillText);
+    const meta = manifest.meta;
     const directLegacyChild = chosen.source.kind === 'legacy' &&
       pathKey(path.dirname(path.resolve(chosen.path))) === pathKey(expandRoot(chosen.source.root, projectRoot));
     const legacySkill = byLegacyPath.get(pathKey(path.resolve(chosen.path))) ||
@@ -467,7 +490,7 @@ export function discoverSkills(options = {}) {
     const usableDescription = description && !isPlaceholder(description)
       && !/^(?:null|undefined|none|n\/?a|todo|tbd|待完善|待补充|暂无|无)[.!。\s]*$/i.test(description) ? description : '';
     const summaryZh = (placeholderSummary && usableDescription ? usableDescription : legacySummary)
-      || usableDescription || skillText.replace(/^---[\s\S]*?---\s*/, '').split(/\r?\n/).find((line) => line.trim())?.replace(/^#+\s*/, '') || nameZh;
+      || usableDescription || manifest.firstLine || nameZh;
     const enabled = group.some((entry) => entry.enabled) && !['disabled', 'archived'].includes(legacySkill?.status);
     const hostState = legacySkill?.hostCompatibility?.[host];
     const compatible = hostState === 'unsupported' ? false : hostState ? true : inferredCompatibility(host, group);
@@ -494,8 +517,8 @@ export function discoverSkills(options = {}) {
       category: legacySkill?.category || chosen.source.kind,
       status: legacySkill?.status || (enabled ? 'ready' : chosen.source.activationState === 'unknown' ? 'unverified' : 'disabled'),
       risk: legacySkill?.risk || 'unknown',
-      estimatedTokens: legacySkill?.estimatedTokens ?? Math.ceil(skillText.length / 4),
-      sourceId: chosen.source.id, contentHash: hash(skillText), parentId: null,
+      estimatedTokens: legacySkill?.estimatedTokens ?? Math.ceil(manifest.length / 4),
+      sourceId: chosen.source.id, contentHash: manifest.digest, parentId: null,
       origins: group.map((entry) => origin(entry.source, entry.path, entry.enabled)),
       ...(runtimeIdentities.length ? {runtimeIdentities, nonRuntimeAliases} : {}),
       availability: {discovered: true, readable: true, enabled, compatible, toolsAvailable},

@@ -1,0 +1,199 @@
+import { randomUUID } from 'node:crypto';
+import { taskAssessment } from './advisor-v4.mjs';
+import { discoverSkills } from './discovery-v4.mjs';
+import { adviseCapabilities } from './capabilities-v4.mjs';
+import { invocationConstraints } from './invocation-constraints.mjs';
+import { exactToolProhibited, instructionText } from './request-evidence.mjs';
+import { planRecovery, useFastPath } from './recovery-v4.mjs';
+import { retrieveSkillsV5 } from './retrieval-v5.mjs';
+import { findOnDemand } from './on-demand-v5.mjs';
+
+// Process-local to one stdio host. No prompts, runtime inventories or preferences go to disk.
+const sessions = new Map();
+const catalogs = new Map();
+const maximumSessions = 64;
+const lifetimeMs = 60 * 60 * 1000;
+const union = (a = [], b = []) => [...new Set([...a, ...b])];
+
+function intersectScope(base = {}, current = {}) {
+  const scope = {...base, ...current};
+  for (const key of ['readOnly', 'networkForbidden', 'preserveInputs']) {
+    if (base[key] || current[key]) scope[key] = true;
+  }
+  if (['read', 'plan'].includes(base.mode)) scope.readOnly = true;
+  if (base.allowedActions && current.allowedActions) {
+    scope.allowedActions = base.allowedActions.filter(action => current.allowedActions.includes(action));
+  }
+  const scopes = union(base.sourceScopes, current.sourceScopes);
+  for (const value of [base.sourceScope, current.sourceScope]) if (value && !scopes.includes(value)) scopes.push(value);
+  if (scopes.length) scope.sourceScopes = scopes;
+  if (base.searchRestrictions || current.searchRestrictions) {
+    scope.searchRestrictions = {};
+    for (const key of ['prohibitedChannels', 'prohibitedToolSearch']) {
+      scope.searchRestrictions[key] = union(base.searchRestrictions?.[key], current.searchRestrictions?.[key]);
+    }
+  }
+  return scope;
+}
+
+function visibleScope(constraints) {
+  const scope = {};
+  for (const key of ['mode', 'readOnly', 'networkForbidden', 'preserveInputs', 'sourceScopes', 'allowedActions', 'searchRestrictions']) {
+    if (constraints[key] != null && constraints[key] !== false) scope[key] = constraints[key];
+  }
+  return scope;
+}
+
+// Recover the scope of plain task-wide bans even when the host supplies no structured hints.
+// Conditional or section-specific restrictions are passed by the host per invocation.
+function globalSearchScope(text) {
+  const clauses = instructionText(text).split(/[。！？；;\n]+/u);
+  const remoteBan = clauses.some(clause =>
+    !/(?:若|如果|除非|仅在|第一部|第二部|本段|本节|这部分|这一节|这一段|此阶段|unless|only if|section|part \d)/iu.test(clause)
+    && /(?:禁止|不得|不要|不允许|不可|不能|不做)\s*(?:任何|所有|一切)?\s*(?:远程|在线|联网|网络)(?:检索|搜索)|(?:no|never|do not|don't|without)\s+(?:any\s+)?(?:remote|online|internet|web-based)\s+search/iu.test(clause));
+  return remoteBan ? {searchRestrictions:{prohibitedChannels:['remote']}} : {};
+}
+
+function recoveryAdvice(plan, constraints) {
+  if (!plan.triggered) return undefined;
+  // Use separately filtered concrete channels. Free-form V4 steps can mention
+  // remote lookup even after a specific search channel has been ruled out.
+  const restricted = constraints.networkForbidden || constraints.sourceScopes?.includes('provided-only');
+  const queries = restricted ? [] : (plan.searchQueries ?? [])
+    .filter(item => plan.searchTools?.[item.channel])
+    .map(item => ({channel:item.channel, tool:plan.searchTools[item.channel], query:item.query}));
+  return {reason:plan.reason, checks:['inspect-permitted-evidence', 'verify-original-acceptance'],
+    ...(queries.length ? {queries} : {})};
+}
+
+function toolAdvice(task, options, constraints) {
+  const result = adviseCapabilities(task, {...options, capabilityLimit:10});
+  const consultations = (result.capabilityConsultations ?? []).filter(card =>
+    ['consult','check-scope'].includes(card.decision) && card.availability?.callable === true)
+    .map(card => ({...card, id:'tool:'+card.name, kind:'tool', explicit:true,
+      intentMatches:['host-matched-evidence'], phase:options.phase || 'discovery'}));
+  const relevant = [...consultations, ...result.candidates].filter(card => card.kind === 'tool'
+    && !['defer','skip','discover-first'].includes(card.decision)
+    && card.availability?.callable === true
+    && (card.explicit || card.intentMatches?.length || task.activeText.includes(card.name)));
+  const chosen = relevant.filter((card,i) => card.explicit && relevant.findIndex(other => other.name === card.name) === i);
+  for (const card of relevant) {
+    if (!chosen.some(chosenCard => chosenCard.name === card.name) && chosen.length < 3) chosen.push(card);
+  }
+  return chosen.map(card => ({
+    id:card.id, name:card.name, state:'visible', decision:card.decision,
+    why:card.intentMatches?.join(', ') || 'requested tool', phase:card.phase,
+    explicit:card.explicit || undefined, checks:card.gates.filter(gate => !['confirm-task-benefit','inspect-exact-schema-and-inputs',
+      'respect-current-user-authorization'].includes(gate)),
+  }));
+}
+
+function assessRoute(query, original, options, routeId, kind) {
+  if (typeof query !== 'string' || !query.trim() || query.length > 65536) {
+    throw new TypeError('V5 requires a nonempty request of at most 65536 characters');
+  }
+  const evidenceText = query === original ? original : original + '\n' + query;
+  const task = {...taskAssessment(query, options.taskContext), rawText:evidenceText};
+  const phase = options.phase || options.invocationContext?.phase;
+  const initialTask = query === original ? task : {...taskAssessment(original), rawText:original};
+  const initialScope = visibleScope(invocationConstraints(initialTask));
+  const rawScope = intersectScope(initialScope, globalSearchScope(original));
+  const currentScope = intersectScope(options.taskScope, options.invocationContext);
+  const invocationContext = {...intersectScope(intersectScope(rawScope, globalSearchScope(query)), currentScope),
+    ...(phase ? {phase} : {})};
+  const scopeOptions = {invocationContext, recoveryContext:options.recoveryContext, taskContext:options.taskContext,
+    runtimeTools:options.runtimeTools, runtimeCapabilities:options.runtimeCapabilities};
+  const constraints = invocationConstraints(task, scopeOptions);
+  const recovery = planRecovery(task, scopeOptions);
+  const fast = kind === 'route' && !task.explicitSkills.length && !options.taskContext?.explicitSkills?.length
+    && useFastPath(task, options, recovery);
+  const result = {contractVersion:5, routeId, mode:fast ? 'native' : 'consult', skills:[], tools:[],
+    constraints:visibleScope(constraints)};
+  if (!fast) {
+    const scoped = {...options, invocationContext, routeId, useFeedback:false};
+    if (kind !== 'tools' && kind !== 'recovery') {
+      const index = options.index ?? discoverSkills(scoped);
+      result.catalogRevision = index.revision;
+      if (index.revision && /^[a-f\d]{16,64}$/i.test(index.revision)) {
+        catalogs.delete(index.revision);
+        catalogs.set(index.revision, index);
+        if (catalogs.size > 3) catalogs.delete(catalogs.keys().next().value);
+      }
+      result.skills = retrieveSkillsV5(index, query, {...scoped, phase, originalRequest:original})
+        .filter(card => !exactToolProhibited(evidenceText, card.id) && !exactToolProhibited(evidenceText, card.id.split(':').at(-1)));
+    }
+    if (kind !== 'skills' && kind !== 'recovery') {
+      result.tools = toolAdvice(task, scoped, constraints);
+      const candidates = findOnDemand(task, scoped, constraints);
+      if (candidates.length) result.onDemand = candidates;
+    }
+    // Prefer one representative of each useful kind before showing close alternatives.
+    if (kind === 'route' || kind === 'all') {
+      const groups = [result.skills, result.tools, result.onDemand ?? []];
+      const chosen = new Set(groups.flat().filter(card => card.explicit));
+      for (const group of groups) if (chosen.size < 3 && group.length) chosen.add(group[0]);
+      for (const card of groups.flat()) if (chosen.size < 3) chosen.add(card);
+      result.skills = result.skills.filter(card => chosen.has(card));
+      result.tools = result.tools.filter(card => chosen.has(card));
+      if (result.onDemand) {
+        result.onDemand = result.onDemand.filter(card => chosen.has(card));
+        if (!result.onDemand.length) delete result.onDemand;
+      }
+    }
+    if (!result.skills.length && !result.tools.length && !result.onDemand?.length && !recovery.triggered) result.mode = 'native';
+  }
+  if (recovery.triggered) result.recovery = recoveryAdvice(recovery, constraints);
+  return result;
+}
+
+function remember(id, state) {
+  const now = Date.now();
+  for (const [key, item] of sessions) if (item.expires <= now) sessions.delete(key);
+  sessions.delete(id);
+  if (sessions.size >= maximumSessions) sessions.delete(sessions.keys().next().value);
+  sessions.set(id, {...state, expires:now + lifetimeMs});
+}
+
+export function routeTaskV5(query, options = {}) {
+  const routeId = randomUUID();
+  const result = assessRoute(query, query, options, routeId, 'route');
+  remember(routeId, {original:query, catalogRevision:result.catalogRevision, taskScope:structuredClone(options.taskScope ?? {}),
+    host:options.host ?? 'generic', projectRoot:options.projectRoot, preferredSkillIds:[...(options.preferredSkillIds ?? [])]});
+  return result;
+}
+
+export function continueTaskV5(query, options = {}, kind = 'all') {
+  const state = sessions.get(options.routeId);
+  if (!state || state.expires <= Date.now()
+      || (options.host && options.host !== state.host)
+      || (options.projectRoot && options.projectRoot !== state.projectRoot)) {
+    return {contractVersion:5,routeId:options.routeId,status:'context-required',skills:[],tools:[],
+      reason:'Start a new V5 route in the current host with the complete current user request and its task-level restrictions.'};
+  }
+  // Only a host-supplied complete replacement user request can reset task-wide
+  // scope. Phase-local restrictions always expire after their call.
+  const original = options.revisedRequest ?? state.original;
+  const global = options.revisedRequest ? (options.taskScope ?? {}) : intersectScope(state.taskScope, options.taskScope);
+  const preferredSkillIds = options.preferredSkillIds ?? state.preferredSkillIds;
+  const scoped = {...options, host:state.host, projectRoot:state.projectRoot, taskScope:global, preferredSkillIds};
+  // An explicit echo pins only this route's earlier snapshot. A newly supplied inventory wins.
+  if (!options.index && options.catalogRevision && options.catalogRevision === state.catalogRevision
+      && options.runtimeSkills === undefined && !options.force && !options.sources && !options.registry) {
+    scoped.index = catalogs.get(state.catalogRevision);
+  }
+  const result = assessRoute(query, original, scoped, options.routeId, kind);
+  remember(options.routeId, {...state, original, catalogRevision:result.catalogRevision ?? state.catalogRevision,
+    taskScope:structuredClone(global), preferredSkillIds:[...preferredSkillIds]});
+  return result;
+}
+
+export function formatAgentContextV5(result) {
+  const lines = [`[动态技能路由器] V5 ${result.routeId} ${result.status || result.mode}`];
+  if (result.reason) lines.push(result.reason);
+  for (const item of result.skills) lines.push(`skill ${item.id} · ${item.why} · ${item.hash ?? ''}`);
+  for (const item of result.tools) lines.push(`tool ${item.name} · ${item.decision} · ${item.why} · ${item.checks.join(', ')}`);
+  for (const item of result.onDemand ?? []) lines.push(`catalog-only ${item.id} · ${item.why} · verify before host lease`);
+  if (Object.keys(result.constraints ?? {}).length) lines.push(JSON.stringify(result.constraints));
+  if (result.recovery) lines.push(JSON.stringify(result.recovery));
+  return lines.join('\n');
+}

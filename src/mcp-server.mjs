@@ -14,6 +14,7 @@ import { feedbackSummary } from './feedback.mjs';
 import { planWorkItems } from './work-planner.mjs';
 import { routeTaskV4, searchSkills, formatAgentContextV4, taskAssessment } from './advisor-v4.mjs';
 import { discoverCapabilities, adviseCapabilities } from './capabilities-v4.mjs';
+import {routeTaskV5, continueTaskV5, formatAgentContextV5} from './advisor-v5.mjs';
 import {planRecovery} from './recovery-v4.mjs';
 import { discoverSkills, resolveDiscoveredSkill } from './discovery-v4.mjs';
 import { reportOutcomeSchema, recordOutcomeV4 } from './feedback-v4.mjs';
@@ -41,6 +42,21 @@ const capabilityFields = {
   invocationContext:z.object({mode:z.enum(['plan','read','execute']).optional(),readOnly:z.boolean().optional(),networkForbidden:z.boolean().optional(),sourceScope:z.enum(['provided-only','specified-site-only']).optional(),sourceScopes:z.array(z.enum(['provided-only','specified-site-only'])).max(2).optional().describe('宿主根据完整原文确认的额外全任务来源限制；所有条目必须同时满足，既不替代原文也不扩大授权。阶段检索需重新传入。'),searchRestrictions:z.object({prohibitedChannels:z.array(z.enum(['web','repositories','marketplace','remote','all'])).max(5).optional(),prohibitedToolSearch:z.array(z.string().min(1).max(200).refine(value=>value.trim()===value&&value.length>0)).max(30).optional()}).strict().optional().describe('宿主根据完整原文确认当前调用适用的搜索禁令，只收紧；不得把局部禁令当作全任务禁令。remote 指远程搜索，all 包括本地搜索；精确工具禁令只禁止搜索动作，不禁止其他动作。每阶段重传；这不代表任何动作获得授权。'),preserveInputs:z.boolean().optional(),allowedActions:z.array(z.string()).optional(),phase:z.enum(['auto','discovery','planning','design','implementation','validation','delivery']).optional()}).optional(),
   capabilityLimit:z.number().int().min(1).max(10).optional(),
 };
+const v5Fields = {
+  v5Output:z.enum(['text','structured','compatible']).optional().describe('Use structured for hosts which read structuredContent directly.'),
+  contractVersion:z.union([z.literal(3), z.literal(4), z.literal(5)]).optional(),
+  taskScope:capabilityFields.invocationContext.describe('V5 task-wide restrictions; invocationContext applies only to the current call.'),
+  preferredSkillIds:z.array(z.string().min(1)).max(64).optional().describe('Only preferences explicitly stated by the user.'),
+  disabledSkillIds:z.array(z.string().min(1)).max(128).optional(),
+};
+const v5Continuation = {...v5Fields,
+  catalogRevision:z.string().regex(/^[a-f0-9]{16,64}$/i).optional().describe('Echo the revision only when the host intentionally pins the same skill directory for this stage.'),
+  revisedRequest:z.string().min(1).max(65536).optional().describe('Complete revised user request, including all still-applicable restrictions.'),
+};
+function asV5(value, mode = 'compatible') {
+  const content = mode === 'structured' ? [] : [{type:'text',text:formatAgentContextV5(value)}];
+  return mode === 'text' ? {content} : {content, structuredContent:value};
+}
 const recoveryFields={
   taskMethods:z.union([z.literal(false),z.object({maxCards:z.number().int().min(0).max(2).optional(),disabledIds:z.array(z.string()).optional()})]).optional(),
   recoveryContext:z.object({confidence:z.enum(['high','medium','low']).optional(),blocked:z.boolean().optional(),userRejected:z.boolean().optional(),failedAttempts:z.number().int().min(0).optional(),capabilityNeed:z.string().max(500).optional(),networkAllowed:z.boolean().optional()}).optional().describe('当前失败/信心事实；用户否定效果或低信心会要求主动外部查证。不是扩大权限。'),
@@ -52,14 +68,14 @@ function createServer() {
 
   server.registerTool('route_task', {
     title: '动态路由任务',
-    description: '任务开始时调用一次。contractVersion:4 联合扫描技能、插件与 MCP，传 runtimeTools 获取当前工具的具体调用时机和收益建议；主 Agent 在既有授权内调用。阶段变化复用 routeId，用 search_skills 或 search_capabilities。省略版本保留 V3。',
+    description: '任务开始时调用一次。contractVersion:5 使用轻量候选与任务级限制；contractVersion:4 联合扫描技能、插件与 MCP，传 runtimeTools 获取当前工具的具体调用时机和收益建议；主 Agent 在既有授权内调用。阶段变化复用 routeId，用 search_skills 或 search_capabilities。省略版本保留 V3。',
     inputSchema: z.object({
       query: z.string().min(1).describe('用户本轮完整任务'),
       includeAgentContext: z.boolean().optional().default(true),
       ...discoveryFields,
       ...capabilityFields,
       ...adaptiveFields,
-      contractVersion: z.union([z.literal(3), z.literal(4)]).optional().default(3),
+      ...v5Fields,
       taskContext: taskContextSchema.optional(),
       responseDetail: z.enum(['compact', 'full']).optional().default('compact'),
       runtimeCapabilities: runtimeCapabilitiesSchema.optional(),
@@ -73,6 +89,7 @@ function createServer() {
       dryRun: z.boolean().optional().default(false).describe('严格只读：不自动同步、不写路由日志'),
     }),
   }, async ({query, includeAgentContext, dryRun, contractVersion, ...options}) => {
+    if (contractVersion === 5) return asV5(routeTaskV5(query, options),options.v5Output);
     if (contractVersion === 4) {
       const result = routeTaskV4(query, {...options, dryRun});
       const agentContext = includeAgentContext ? formatAgentContextV4(result) : undefined;
@@ -87,12 +104,12 @@ function createServer() {
   server.registerTool('search_skills', {
     title: '按阶段查找技能手册',
     description: '沿用已有 routeId，在阶段变化或出现能力缺口时只读检索手册。候选是参考材料，由主模型判断是否完整查阅和采用。',
-    inputSchema: z.object({query: z.string().min(1), routeId: z.string().min(1), ...discoveryFields, ...capabilityFields,...recoveryFields,
+    inputSchema: z.object({query: z.string().min(1), routeId: z.string().min(1), ...v5Continuation, ...discoveryFields, ...capabilityFields,...recoveryFields,
       source: z.string().optional(), domain: z.string().optional(), phase: z.string().optional(),
       qualityProfile:z.enum(['economy','balanced','quality']).optional(),currentModel:z.string().optional(),limit: z.number().int().min(1).max(30).optional(), taskContext: taskContextSchema.optional(), runtimeCapabilities: runtimeCapabilitiesSchema.optional(),
       responseDetail: z.enum(['compact', 'full']).optional().default('compact'), useFeedback: z.boolean().optional().default(true),
     }),
-  }, async ({query, ...options}) => asResult(searchSkills(query, options)));
+  }, async ({query, ...options}) => options.contractVersion === 5 ? asV5(continueTaskV5(query, options, 'skills'),options.v5Output) : asResult(searchSkills(query, options)));
 
   server.registerTool('scan_capabilities', {
     title:'扫描插件、MCP 与当前工具',
@@ -108,15 +125,15 @@ function createServer() {
     title:'按任务阶段选择插件与 MCP',
     description:'复用 routeId，在阶段变化或能力缺口时挑选确实有帮助的插件/MCP/工具，返回调用时机、收益、范围检查及精确工具名。主 Agent 核对真实输入和既有授权后调用；路由器不代执行业务动作。',
     annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false},
-    inputSchema:z.object({query:z.string().min(1),routeId:z.string().min(1),...discoveryFields,...capabilityFields,...recoveryFields,runtimeCapabilities:runtimeCapabilitiesSchema.optional(),taskContext:taskContextSchema.optional(),phase:z.enum(['discovery','planning','design','implementation','validation','delivery']).optional()}),
-  }, async ({query,routeId,...options})=>{const task={...taskAssessment(query,options.taskContext),rawText:query};return asResult({routeId,...adviseCapabilities(task,options),recoveryPlan:planRecovery({...task,rawText:query},options)});});
+    inputSchema:z.object({query:z.string().min(1),routeId:z.string().min(1),...v5Continuation,...discoveryFields,...capabilityFields,...recoveryFields,runtimeCapabilities:runtimeCapabilitiesSchema.optional(),taskContext:taskContextSchema.optional(),phase:z.enum(['discovery','planning','design','implementation','validation','delivery']).optional()}),
+  }, async ({query,routeId,...options})=>{if(options.contractVersion===5)return asV5(continueTaskV5(query,{...options,routeId},'tools'),options.v5Output);const task={...taskAssessment(query,options.taskContext),rawText:query};return asResult({routeId,...adviseCapabilities(task,options),recoveryPlan:planRecovery({...task,rawText:query},options)});});
 
   server.registerTool('plan_recovery',{
     title:'遇阻后检索资源与补足能力',
     description:'复用 routeId，低成本判断遇阻、低信心、用户否定效果后的行动顺序。返回必须查证的条件、公开检索词、真实可用搜索入口、工具安装条件和回到原任务的验收步骤。不联网、不安装、不执行外部动作；由主 Agent 主动落实。',
     annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false},
-    inputSchema:z.object({query:z.string().min(1),routeId:z.string().min(1),...recoveryFields,...capabilityFields,runtimeTools:z.array(runtimeToolSchema).max(3000).optional(),runtimeCapabilities:runtimeCapabilitiesSchema.optional(),taskContext:taskContextSchema.optional()}),
-  },async ({query,routeId,...options})=>asResult({routeId,...planRecovery({...taskAssessment(query,options.taskContext),rawText:query},options)}));
+    inputSchema:z.object({query:z.string().min(1),routeId:z.string().min(1),...v5Continuation,...discoveryFields,...recoveryFields,...capabilityFields,runtimeTools:z.array(runtimeToolSchema).max(3000).optional(),runtimeCapabilities:runtimeCapabilitiesSchema.optional(),taskContext:taskContextSchema.optional()}),
+  },async ({query,routeId,...options})=>options.contractVersion===5?asV5(continueTaskV5(query,{...options,routeId},'recovery'),options.v5Output):asResult({routeId,...planRecovery({...taskAssessment(query,options.taskContext),rawText:query},options)}));
 
   server.registerTool('plan_agents', {
     title: '校验任务分工与 Agent 调度',
@@ -139,9 +156,9 @@ function createServer() {
   server.registerTool('resolve_alias', {
     title: '解析中文技能名',
     description: '把中文技能名、英文 ID 或别名解析为真实技能路径。',
-    inputSchema: z.object({name: z.string().min(1), contractVersion: z.union([z.literal(3), z.literal(4)]).optional().default(3), ...discoveryFields}),
+    inputSchema: z.object({name: z.string().min(1), contractVersion: z.union([z.literal(3), z.literal(4), z.literal(5)]).optional().default(3), ...discoveryFields}),
   }, async ({name, contractVersion, ...options}) => {
-    if (contractVersion === 4) {
+    if (contractVersion === 4 || contractVersion === 5) {
       const resolved = resolveDiscoveredSkill(name, discoverSkills(options));
       if (!resolved.found) return asResult(resolved);
       const {skill} = resolved;
@@ -154,9 +171,9 @@ function createServer() {
   server.registerTool('get_skill', {
     title: '读取已选技能',
     description: '读取技能全文。V4 请传候选卡 contentHash 作为 expectedContentHash 核对版本；变化时返回 content-hash-mismatch，重新评估后读取。歧义名称返回候选，读取不执行脚本。',
-    inputSchema: z.object({name: z.string().min(1), contractVersion: z.union([z.literal(3), z.literal(4)]).optional().default(3), purpose: z.enum(['consult', 'adapt', 'execute']).optional().default('consult'), expectedContentHash: z.string().regex(/^[a-f0-9]{64}$/i).optional(), ...discoveryFields}),
+    inputSchema: z.object({name: z.string().min(1), contractVersion: z.union([z.literal(3), z.literal(4), z.literal(5)]).optional().default(3), purpose: z.enum(['consult', 'adapt', 'execute']).optional().default('consult'), expectedContentHash: z.string().regex(/^[a-f0-9]{64}$/i).optional(), ...discoveryFields}),
   }, async ({name, contractVersion, purpose, expectedContentHash, ...options}) => {
-    if (contractVersion === 4) {
+    if (contractVersion === 4 || contractVersion === 5) {
       const resolved = resolveDiscoveredSkill(name, discoverSkills(options));
       if (!resolved.found) return asResult(resolved);
       const {skill} = resolved;
@@ -178,12 +195,12 @@ function createServer() {
   server.registerTool('list_skills', {
     title: '列出个人全局技能',
     description: '列出路由器管理的个人全局技能及中文名称、类别和可用状态。',
-    inputSchema: z.object({category: z.string().optional(), source: z.string().optional(), contractVersion: z.union([z.literal(3), z.literal(4)]).optional().default(3), ...discoveryFields}),
+    inputSchema: z.object({category: z.string().optional(), source: z.string().optional(), contractVersion: z.union([z.literal(3), z.literal(4), z.literal(5)]).optional().default(3), ...discoveryFields}),
   }, async ({category, source, contractVersion, ...options}) => {
-    if (contractVersion === 4) {
+    if (contractVersion === 4 || contractVersion === 5) {
       const index = discoverSkills(options);
       const skills = index.skills.filter(s => (!category || s.category?.includes(category)) && (!source || s.sourceId === source));
-      return asResult({contractVersion: 4, revision: index.revision, count: skills.length, skills: skills.map(({id,nameZh,category,sourceId,status,summaryZh,path,contentHash,parentId,availability}) => ({id,nameZh,category,sourceId,status,summaryZh,path,contentHash,parentId,availability}))});
+      return asResult({contractVersion, revision: index.revision, count: skills.length, skills: skills.map(({id,nameZh,category,sourceId,status,summaryZh,path,contentHash,parentId,availability}) => ({id,nameZh,category,sourceId,status,summaryZh,path,contentHash,parentId,availability}))});
     }
     let skills = loadRegistry().skills;
     if (category) skills = skills.filter((skill) => skill.category.includes(category));
@@ -193,11 +210,11 @@ function createServer() {
   server.registerTool('health_check', {
     title: '检查路由器健康状态',
     description: '校验注册表、技能目录和核心服务。',
-    inputSchema: z.object({contractVersion: z.union([z.literal(3), z.literal(4)]).optional().default(3), ...discoveryFields}),
+    inputSchema: z.object({contractVersion: z.union([z.literal(3), z.literal(4), z.literal(5)]).optional().default(3), ...discoveryFields}),
   }, async ({contractVersion, ...options}) => {
-    if (contractVersion === 4) {
+    if (contractVersion === 4 || contractVersion === 5) {
       const index = discoverSkills(options);
-      return asResult({routerVersion: ROUTER_VERSION, contractVersion: 4, revision: index.revision, count: index.skills.length, coverage: index.coverage, errors: index.errors, ok: index.errors.length === 0, sessionVerification: 'This response verifies this MCP process only; other host sessions are not implied.'});
+      return asResult({routerVersion: ROUTER_VERSION, contractVersion, revision: index.revision, count: index.skills.length, coverage: index.coverage, errors: index.errors, ok: index.errors.length === 0, sessionVerification: 'This response verifies this MCP process only; other host sessions are not implied.'});
     }
     const registry = loadRegistry();
     const validation = validateRegistry(registry);

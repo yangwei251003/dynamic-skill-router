@@ -1,6 +1,6 @@
 {
   "name": "yangwei-dynamic-skill-router",
-  "version": "4.3.21",
+  "version": "5.0.0-rc.1",
   "private": true,
   "type": "module",
   "description": "面向多种 AI Agent 的本地动态技能路由器",
@@ -26,7 +26,8 @@
     "test:v4318": "node scripts/isolated-node.mjs --test tests/v4318-public.test.mjs",
     "test:v4319": "node scripts/isolated-node.mjs --test tests/v4319-public.test.mjs",
     "test:v4320": "node scripts/isolated-node.mjs --test tests/v4320-public.test.mjs",
-    "test:v4321": "node scripts/isolated-node.mjs --test tests/v4321-public.test.mjs"
+    "test:v4321": "node scripts/isolated-node.mjs --test tests/v4321-public.test.mjs",
+    "test:v5": "node --test tests/*-v5.test.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/server": "2.0.0",

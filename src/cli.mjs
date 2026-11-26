@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import { routeTask, formatAgentContext, getSkillByAlias } from './router.mjs';
 import { routeTaskV4, formatAgentContextV4, searchSkills, taskAssessment } from './advisor-v4.mjs';
+import {routeTaskV5, continueTaskV5, formatAgentContextV5} from './advisor-v5.mjs';
 import { discoverCapabilities, adviseCapabilities } from './capabilities-v4.mjs';
 import {planRecovery} from './recovery-v4.mjs';
 import { discoverSkills, resolveDiscoveredSkill, refreshIndex } from './discovery-v4.mjs';
@@ -32,11 +33,18 @@ function parse(values) {
     } else if(v.startsWith('--')) throw new Error('Unknown option '+v);
     else words.push(v);
   }
-  if(options.contractVersion!=null&&![3,4].includes(options.contractVersion)) throw new Error('contractVersion must be 3 or 4');
+  if(options.contractVersion!=null&&![3,4,5].includes(options.contractVersion)) throw new Error('contractVersion must be 3, 4 or 5');
   return {query:words.join(' ').trim(),options,contextMode,jsonInput};
 }
 try {
-  if(command==='report-outcome'){
+  if(command==='session-v5'){
+    // The batch shares one in-memory route. Independent CLI processes cannot implicitly share task restrictions.
+    const calls=JSON.parse(fs.readFileSync(0,'utf8'));
+    if(!Array.isArray(calls)||!calls.length||calls.length>64)throw new Error('Expected 1 to 64 calls');
+    const [initial,...stages]=calls;
+    const result=routeTaskV5(initial.query,initial.options);
+    output([result,...stages.map(call=>continueTaskV5(call.query,{...call.options,routeId:result.routeId}))]);
+  }else if(command==='report-outcome'){
     if(args.some(arg=>!['--input-json','--dry-run'].includes(arg)) || new Set(args).size!==args.length)
       throw new Error('report-outcome accepts only --input-json and --dry-run; provide a V4 JSON record on stdin');
     let value;
@@ -56,7 +64,11 @@ try {
         && (command === 'search' || (['route','plan'].includes(command) && options.contractVersion === 4))) {
       options.useFeedback = true;
     }
-    if(command==='recover'){
+    if(options.contractVersion===5 && ['recover','search','search-capabilities'].includes(command)){
+      query||=fs.readFileSync(0,'utf8').trim();
+      if(!options.routeId)throw new Error('Continuation requires a V5 routeId');
+      output(continueTaskV5(query,options));
+    }else if(command==='recover'){
       query||=fs.readFileSync(0,'utf8').trim();if(!options.routeId)throw new Error('recover requires --route-id');
       output({routeId:options.routeId,...planRecovery({...taskAssessment(query,options.taskContext),rawText:query},options)});
     }else if(command==='capabilities'){
@@ -66,8 +78,13 @@ try {
       output({routeId:options.routeId,...adviseCapabilities({...taskAssessment(query,options.taskContext),rawText:query},options),recoveryPlan:planRecovery({...taskAssessment(query,options.taskContext),rawText:query},options)});
     }else if(command==='route'||command==='plan'){
       query||=fs.readFileSync(0,'utf8').trim(); const v4=options.contractVersion===4;
+      if(options.contractVersion===5){
+        const result=routeTaskV5(query,options);
+        output(parsed.contextMode?formatAgentContextV5(result):result);
+      }else{
       const result=v4?routeTaskV4(query,options):routeTask(query,options);
       output(command==='plan'?result.coordination:parsed.contextMode?(v4?formatAgentContextV4(result):formatAgentContext(result)):result);
+      }
     }else if(command==='search'){
       query||=fs.readFileSync(0,'utf8').trim(); if(!options.routeId) throw new Error('search requires --route-id from the initial route');
       output(searchSkills(query,options));
@@ -76,13 +93,13 @@ try {
     }else if(command==='refresh-index'){
       output(options.dryRun?discoverSkills(options):refreshIndex(options));
     }else if(command==='resolve'){
-      if(options.contractVersion===4) output(resolveDiscoveredSkill(query,discoverSkills(options)));
+      if(options.contractVersion>=4) output(resolveDiscoveredSkill(query,discoverSkills(options)));
       else {const skill=getSkillByAlias(query);output(skill?{id:skill.id,nameZh:skill.nameZh,path:skill.path,summaryZh:skill.summaryZh}:{found:false});}
-    }else if(options.contractVersion===4){
-      const index=discoverSkills(options);output(command==='list'?index.skills:{routerVersion:ROUTER_VERSION,contractVersion:4,revision:index.revision,count:index.skills.length,coverage:index.coverage,errors:index.errors,ok:index.errors.length===0});
+    }else if(options.contractVersion>=4){
+      const index=discoverSkills(options);output(command==='list'?index.skills:{routerVersion:ROUTER_VERSION,contractVersion:options.contractVersion,revision:index.revision,count:index.skills.length,coverage:index.coverage,errors:index.errors,ok:index.errors.length===0});
     }else{
       const registry=loadRegistry();output(command==='list'?registry.skills.map(({id,nameZh,category,status,summaryZh,path})=>({id,nameZh,category,status,summaryZh,path})):{routerVersion:ROUTER_VERSION,schemaVersion:registry.schemaVersion,...validateRegistry(registry),router:'ok'});
     }
-  }else output('skill-router route <任务或stdin> --contract-version 4 --host codex --context | search <任务或stdin> --route-id ID | capabilities | search-capabilities <任务或stdin> --route-id ID | coverage | refresh-index [--output PATH] | resolve NAME --contract-version 4 | list | health | report-outcome [--dry-run] (stdin: V4 JSON，仅提供必要证据，不自动记录原始请求) | plan-agents JSON。--input-json 从 stdin 读取 {query,options}。省略 contract-version 保留 V3。');
+  }else output('skill-router session-v5 (stdin: JSON array of {query,options}) | route <任务或stdin> --contract-version 5 --host codex --context | search <任务或stdin> --route-id ID | capabilities | search-capabilities <任务或stdin> --route-id ID | coverage | refresh-index [--output PATH] | resolve NAME --contract-version 4 | list | health | report-outcome [--dry-run] (stdin: V4 JSON，仅提供必要证据，不自动记录原始请求) | plan-agents JSON。--input-json 从 stdin 读取 {query,options}。省略 contract-version 保留 V3。');
 }catch(error){process.stderr.write('[dynamic-skill-router] '+error.message+'\n');output({ok:false,error:error.message,fallback:'Continue with native capabilities; routing failure does not authorize execution.'});process.exitCode=1;}
 
