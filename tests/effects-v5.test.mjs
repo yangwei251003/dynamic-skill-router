@@ -32,3 +32,17 @@ test('a requested critique can exclude generators across a later short follow-up
   const options = {originalRequest:'只分析这张图片，不要生成新的图片。'};
   assert.deepEqual(retrieveSkillsV5(index,'用 imagegen 检查图像',{...options}),[]);
 });
+
+test('an explanation with an excluded production action stays read-only', () => {
+  const answer = routeTaskV5('只解释镜头衔接，不制作视频。反例是“请生成画面”。',testOptions);
+  assert.equal(answer.mode,'native');
+  assert.equal(answer.constraints.readOnly,true);
+  assert.deepEqual(answer.skills,[]);
+  assert.deepEqual(answer.tools,[]);
+});
+
+test('specialist capability stated in the description is discoverable across languages', () => {
+  const index={skills:[{id:'river',nameZh:'River',summaryZh:'Python library for lazy query execution and streaming data.'}]};
+  const candidates=retrieveSkillsV5(index,'使用 Python 做惰性扫描和流式处理');
+  assert.equal(candidates[0].id,'river');
+});

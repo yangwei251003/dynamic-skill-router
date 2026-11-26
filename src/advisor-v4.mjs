@@ -957,6 +957,18 @@ function extendAdvice(result,query,options){
   const assessment={...result.task,methodDirectives:methodDirectives(unquoted.split(/[。！？!?;；，,\n]+/))};
   return {...result,requestContext:requestContext(query,options),taskConstraints:invocationConstraints({...result.task,rawText:query},options),methodCandidates:fast?[]:adviseTaskMethods(assessment,options),capabilityConsultations:fast?[]:exactToolConsultations(query,result.task,options)};
 }
+// Allow the opt-in V5 ranker to reuse the established scorer on a bounded,
+// already scope-checked metadata shortlist without starting a second route.
+export function rankSkillShortlistV4(query, skills, assessment, options = {}) {
+  const clauses = queryClauses(query);
+  const negative = clauses.negative.filter(clause => !clauses.future.includes(clause));
+  const retrieval = retrievalIndex(skills, maskUrlText(assessment.activeText), false, negative);
+  retrieval.rawQuery = query;
+  return skills.map((skill, i) => scoreCandidate(skill, assessment, options.host || 'codex',
+    options.runtimeCapabilities, undefined, retrieval, retrieval.documents[i]))
+    .filter(item => item.score > 0 && item.evidence.length)
+    .sort((a,b) => b.score - a.score);
+}
 export function routeTaskV4(query, options = {}) { const result = extendAdvice(advise(query, options),query,options); return options.responseDetail === 'compact' ? compactAdviceV4(result) : result; }
 export function searchSkills(query, options = {}) {
   const result = extendAdvice(advise(query, options, {source: options.source, domain: options.domain, phase: options.phase, limit: options.limit,followup:true}),query,options);

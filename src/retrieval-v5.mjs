@@ -1,4 +1,4 @@
-import {taskAssessment} from './advisor-v4.mjs';
+import {taskAssessment, rankSkillShortlistV4} from './advisor-v4.mjs';
 import {invocationConstraints} from './invocation-constraints.mjs';
 import {instructionClauses, instructionText, requestSegments, webSearchToolProhibited, imageToolPurposes} from './request-evidence.mjs';
 import {inferSkillStage} from './skill-staging.mjs';
@@ -41,6 +41,9 @@ const concepts = new Map(Object.entries({
   focus: ['焦点', '读屏', '屏幕阅读器', 'screen reader', 'keyboard focus'],
   symbolmath: ['符号运算', '符号化简', '符号计算', 'symbolic mathematics', 'symbolic computation', 'computer algebra'],
   simulation: ['离散事件', '仿真队列', 'discrete event', 'discrete-event', 'queueing simulation'],
+  lazy: ['惰性扫描', '惰性求值', '延迟计算', 'lazy query', 'lazy evaluation', 'lazy scanning', 'lazyframe'],
+  streaming: ['流式处理', '分块读取', '超出内存', 'streaming', 'out-of-core', 'chunked reading'],
+  aggregation: ['分组聚合', '分组汇总', 'groupby', 'group by', 'aggregation'],
 }));
 // Preserve ordinary precision for English identifiers, including names such as
 // canvas vs. Canva. Latin terms match whole words, Chinese phrases match spans.
@@ -291,6 +294,7 @@ export function retrieveSkillsV5(index, query, options={}) {
   const rareThreshold = Math.min(2.8, Math.log1p((docs.length+1)/2));
   const supportingThreshold = Math.min(1.6, rareThreshold);
   const result = [];
+  const shortlist = [];
   for (const [n,hits] of matches) {
     const doc=docs[n];
     if (bansCreation && (/imagegen|text[- ]to[- ]image|generat(?:e|or|ion)[-_ ](?:image|photo)|(?:image|photo)[-_ ]generat|文生图|生图|图像生成|图片生成/u.test(doc.identity+' '+doc.lead)
@@ -336,8 +340,11 @@ export function retrieveSkillsV5(index, query, options={}) {
     // request even when expressed entirely as symptoms or desired behavior.
     const strongObject = identity.some(anchor => !genericTopics.has(anchor.term) && anchor.idf >= rareThreshold &&
       filtered.some(h => h.term !== anchor.term && h.idf >= supportingThreshold));
-    if (!explicit && !exactIdentity && !literalTrigger && !paired.length && !strongObject &&
-        !(assessAction && (specific || primaryArtifact || multipleObjects || anchored.length>=2 || governanceContext || searchPurpose))) continue;
+    const describedOperation = filtered.some(anchor => anchor.term.startsWith('@') &&
+      !genericTopics.has(anchor.term) && anchor.idf >= rareThreshold &&
+      filtered.some(h => h.term !== anchor.term && !genericTopics.has(h.term) && h.idf >= supportingThreshold));
+    const eligible = explicit || exactIdentity || literalTrigger || paired.length || strongObject || describedOperation ||
+      assessAction && (specific || primaryArtifact || multipleObjects || anchored.length>=2 || governanceContext || searchPurpose);
     const evidence = filtered.sort((a,b)=>b.weight*b.idf-a.weight*a.idf).slice(0,4);
     const score = (explicit?1000:0)+(exactIdentity?36:0)+(literalTrigger?20:0)+(paired.length?24:0)+
       (governanceContext?35:0)+(searchPurpose?22:0)+(primaryArtifact?14:0)+
@@ -345,8 +352,37 @@ export function retrieveSkillsV5(index, query, options={}) {
       evidence.reduce((sum,h)=>sum+h.weight*Math.min(h.idf,4),0);
     const why = explicit?'明确点名':literalTrigger?'任务触发词 '+literalTrigger:paired.length?'动作和对象 '+paired[0].phrase:
       '任务对象 '+evidence.slice(0,2).map(h=>h.term.replace(/^@/u,'')).join('、');
-    result.push({id:doc.skill.id,hash:doc.skill.contentHash??null,phase:doc.phase,explicit,group,why:why.slice(0,110),score,preferred:preferred.has(normalize(doc.skill.id)),
-      canonical:normalize(doc.skill.nameZh||doc.skill.id)+'\n'+doc.lead, evidence:evidence.map(h=>h.term)});
+    const card = {id:doc.skill.id,hash:doc.skill.contentHash??null,phase:doc.phase,explicit,group,why:why.slice(0,110),score,preferred:preferred.has(normalize(doc.skill.id)),
+      canonical:normalize(doc.skill.nameZh||doc.skill.id)+'\n'+doc.lead, evidence:evidence.map(h=>h.term)};
+    if (eligible) result.push(card);
+    if (!requests.size && !appNames.size && filtered.length >= 2 &&
+        filtered.some(h=>h.idf >= rareThreshold && (/^[a-z][a-z0-9]{2,}$/u.test(h.term) || h.term.startsWith('@')))) {
+      shortlist.push({card, skill:doc.skill});
+    }
+  }
+  if (shortlist.length) {
+    const pool = shortlist.sort((a,b)=>b.card.score-a.card.score).slice(0,24);
+    const compatibility = rankSkillShortlistV4(query,pool.map(item=>item.skill),assessment,options);
+    const identityOf = card => card.hash || card.canonical;
+    const oldRank = new Map(), newRank = new Map();
+    for (const item of compatibility) {
+      const key = identityOf(pool.find(entry=>entry.skill.id===item.skill.id).card);
+      if (!oldRank.has(key)) oldRank.set(key,oldRank.size+1);
+      if (oldRank.size===6) break;
+    }
+    for (const card of [...result].sort((a,b)=>b.score-a.score)) {
+      const key = identityOf(card);
+      if (!newRank.has(key)) newRank.set(key,newRank.size+1);
+    }
+    // If only weak, uncorroborated overlap exists, both channels abstain.
+    for (const {card} of pool) {
+      const key = identityOf(card);
+      if (!newRank.has(key) && oldRank.get(key) === 1) result.push(card);
+    }
+    for (const card of result) {
+      const key = identityOf(card), a=newRank.get(key), b=oldRank.get(key);
+      if (!card.explicit) card.score = 1000*((a ? 1/(8+a) : 0)+(b ? 0.9/(8+b) : 0));
+    }
   }
   return choose(result,limit);
 }

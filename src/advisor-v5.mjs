@@ -107,14 +107,17 @@ function assessRoute(query, original, options, routeId, kind) {
   const currentScope = intersectScope(options.taskScope, options.invocationContext);
   const invocationContext = {...intersectScope(intersectScope(rawScope, globalSearchScope(query)), currentScope),
     ...(phase ? {phase} : {})};
+  const instructions = instructionText(evidenceText);
+  const explanationRequested = /(?:只(?:需|要)?|仅(?:需|要)?)\s*(?:用文字|简要|口头|写一段)?\s*(?:写|说明|解释|评述|评价|评论|比较|讨论|讲解|分析)|\bonly (?:explain|assess|describe|compare|discuss)\b/iu.test(instructions);
+  const productRequested = /(?:另存为|另行创建|另外生成|另外制作|另附|同时生成|同时制作|交付.{0,12}(?:文件|成品)|\bsave as\b)/iu.test(task.activeText);
+  const manualRequested = /(?:查阅|阅读|参考|使用|consult)\s*.{0,18}(?:手册|技能|skill|manual)/iu.test(task.activeText);
+  const excludesAction = /(?:不(?:要|得|准|许|需|用)?|禁止|请勿|无须|无需)\s*(?:实际)?(?:运行|调用|启动|使用|制作|渲染|导出|生成|发送|发信|执行|改动|更改|发布)|without (?:running|using|sending|rendering|creating|publishing)|\bdo not (?:send|execute|publish)\b/iu.test(instructions);
+  const paperOnly = explanationRequested && excludesAction && !productRequested && !manualRequested;
+  if (paperOnly) invocationContext.readOnly = true;
   const scopeOptions = {invocationContext, recoveryContext:options.recoveryContext, taskContext:options.taskContext,
     runtimeTools:options.runtimeTools, runtimeCapabilities:options.runtimeCapabilities};
   const constraints = invocationConstraints(task, scopeOptions);
   const recovery = planRecovery(task, scopeOptions);
-  const instructions = instructionText(evidenceText);
-  const paperOnly = /(?:只写|只需|仅需|仅比较|仅讨论|只解释|仅说明|only (?:explain|compare|discuss))/iu.test(instructions)
-    && /(?:不(?:要|得)?|禁止|请勿)(?:使用|运行|启动|调用)(?:任何|所有|外部)?(?:软件|工具|应用)|without (?:running|using) (?:any )?(?:software|tools)/iu.test(instructions)
-    && !/(?:查阅|阅读|参考|consult)\s*.{0,18}(?:手册|技能|skill|manual)/iu.test(task.activeText);
   const fast = !task.explicitSkills.length && !options.taskContext?.explicitSkills?.length
     && (paperOnly || kind === 'route' && useFastPath(task, options, recovery));
   const result = {contractVersion:5, routeId, mode:fast ? 'native' : 'consult', skills:[], tools:[],
