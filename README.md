@@ -1,5 +1,7 @@
 # Dynamic Skill Router
 
+此分支用于试运行 V5。使用 `contractVersion: 5` 可调用候选实现，安装、接口和回滚步骤见[V5 候选使用说明](skill/dynamic-skill-router/references/router-contract-v5.md)。
+
 面向 AI 编程工具的本地技能与能力路由器。面对一个任务，它先区分当前请求、未来想法和明确限制，再把相关 Skill、插件或 MCP 工具整理成咨询卡，供宿主决定是否查阅或采用。
 
 它提供 CLI 与 stdio MCP 两个入口，也支持在同一 `routeId` 下继续按阶段检索。路由结果不会自行操作外部工具或扩大用户授权。

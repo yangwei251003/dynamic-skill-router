@@ -48,22 +48,24 @@ function visibleScope(constraints) {
 // Recover the scope of plain task-wide bans even when the host supplies no structured hints.
 // Conditional or section-specific restrictions are passed by the host per invocation.
 function globalSearchScope(text) {
-  const clauses = instructionText(text).split(/[。！？；;\n]+/u);
-  const remoteBan = clauses.some(clause =>
-    !/(?:若|如果|除非|仅在|第一部|第二部|本段|本节|这部分|这一节|这一段|此阶段|unless|only if|section|part \d)/iu.test(clause)
-    && /(?:禁止|不得|不要|不允许|不可|不能|不做)\s*(?:任何|所有|一切)?\s*(?:远程|在线|联网|网络)(?:检索|搜索)|(?:no|never|do not|don't|without)\s+(?:any\s+)?(?:remote|online|internet|web-based)\s+search/iu.test(clause));
-  return remoteBan ? {searchRestrictions:{prohibitedChannels:['remote']}} : {};
+  const clauses = instructionText(text).replace(/https?:\/\/[^\s。，；！？]+/giu, ' ')
+    .split(/[。！？；;\n]+/u)
+    .filter(clause=>!/(?:若|如果|除非|仅在|第[一二三]部|本段|本节|这部分|这一节|这一段|此阶段|unless|only if|section|part \d)/iu.test(clause))
+    .map(clause=>clause.split(/例如|举例|比如|for example|e\.g\./iu)[0]);
+  const networkBan = clauses.some(clause=>/(?:禁止|禁用|不得|不允许|不准|不可|不能|不要|不进行)\s*(?:任何|全部|所有|一切)?\s*(?:(?:网络|外网|互联网|外部网络|远程网络)(?:访问|连接|请求|调用)|(?:访问|连接)(?:外网|互联网|外部网络))|\b(?:no|without|prohibit(?:ed)?|forbid(?:den)?)\s+(?:any\s+|all\s+)?(?:network|internet)\s+(?:access|requests?|connections?)\b/iu.test(clause));
+  const remoteBan = clauses.some(clause => /(?:禁止|不得|不要|不允许|不可|不能|不做)\s*(?:任何|所有|一切)?\s*(?:远程|在线|联网|网络)(?:检索|搜索)|(?:no|never|do not|don't|without)\s+(?:any\s+)?(?:remote|online|internet|web-based)\s+search/iu.test(clause));
+  return {...(networkBan ? {networkForbidden:true} : {}), ...(remoteBan ? {searchRestrictions:{prohibitedChannels:['remote']}} : {})};
 }
 
-function recoveryAdvice(plan, constraints) {
+function recoveryAdvice(plan, constraints, networkConfirmed) {
   if (!plan.triggered) return undefined;
   // Use separately filtered concrete channels. Free-form V4 steps can mention
   // remote lookup even after a specific search channel has been ruled out.
   const restricted = constraints.networkForbidden || constraints.sourceScopes?.includes('provided-only');
-  const queries = restricted ? [] : (plan.searchQueries ?? [])
+  const queries = restricted || !networkConfirmed ? [] : (plan.searchQueries ?? [])
     .filter(item => plan.searchTools?.[item.channel])
     .map(item => ({channel:item.channel, tool:plan.searchTools[item.channel], query:item.query}));
-  return {reason:plan.reason, checks:['inspect-permitted-evidence', 'verify-original-acceptance'],
+  return {reason:plan.reason, checks:['inspect-permitted-evidence', ...(!restricted && !networkConfirmed ? ['host-check-current-source-scope'] : []), 'verify-original-acceptance'],
     ...(queries.length ? {queries} : {})};
 }
 
@@ -78,7 +80,7 @@ function toolAdvice(task, options, constraints) {
     ['consult','check-scope'].includes(card.decision) && card.availability?.callable === true)
     .map(card => ({...card, id:'tool:'+card.name, kind:'tool', explicit:true,
       intentMatches:['host-matched-evidence'], phase:options.phase || 'discovery'}));
-  const relevant = [...consultations, ...directMatches, ...result.candidates].filter(card => card.kind === 'tool'
+  const relevant = [...consultations, ...directMatches, ...result.candidates].filter(card => visibleNames.has(card.name) && card.kind === 'tool'
     && !['defer','skip','discover-first'].includes(card.decision)
     && card.availability?.callable === true
     && (card.explicit || card.intentMatches?.length || task.activeText.includes(card.name)));
@@ -156,7 +158,8 @@ function assessRoute(query, original, options, routeId, kind) {
     }
     if (!result.skills.length && !result.tools.length && !result.onDemand?.length && !recovery.triggered) result.mode = 'native';
   }
-  if (recovery.triggered) result.recovery = recoveryAdvice(recovery, constraints);
+  if (recovery.triggered) result.recovery = recoveryAdvice(recovery, constraints,
+    options.recoveryContext?.networkAllowed === true || constraints.allowedActions?.includes('network') === true);
   return result;
 }
 

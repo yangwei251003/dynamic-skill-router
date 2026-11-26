@@ -43,6 +43,20 @@ test('remote search prohibition stated in user text survives short follow-up', (
   assert.equal(next.recovery.queries,undefined);
 });
 
+test('an unconditional network access ban overrides a positive host flag for recovery', () => {
+  const first = routeTaskV5('在本机处理，禁止所有网络访问，包括市场和文档。',request);
+  const next=continueTaskV5('输入缺少一行',{...request, routeId:first.routeId, runtimeTools,
+    invocationContext:{allowedActions:['read','network']}, recoveryContext:{...gap,networkAllowed:true}});
+  assert.equal(next.constraints.networkForbidden,true);
+  assert.equal(next.recovery.queries,undefined);
+});
+
+test('unconfirmed network scope returns a local check, including after a failed attempt', () => {
+  const result=routeTaskV5('Verify the export.',{...request,runtimeTools,recoveryContext:gap});
+  assert.ok(result.recovery.checks.includes('host-check-current-source-scope'));
+  assert.equal(result.recovery.queries,undefined);
+});
+
 test('expired or foreign context cannot continue; a full revised request can update scope', () => {
   const first = routeTaskV5('Review the input file offline.', {...request,taskScope:{networkForbidden:true}});
   assert.equal(continueTaskV5('continue',{host:'claude',routeId:first.routeId}).status,'context-required');

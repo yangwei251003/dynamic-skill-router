@@ -1,0 +1,49 @@
+# V5 候选使用说明
+
+V5 将技能和工具建议交给正在处理任务的模型。它在本机读取目录元数据、查找当前任务用得上的能力，并允许模型直接回答。日常查询使用确定性检索。只有用户明确表达的偏好参与同等相关候选的排序。V5 查询不读取历史反馈来调整个人排序。
+
+## 运行候选
+
+使用 Node.js 22 或更新版本。在本仓库执行以下命令，使用随附的公开示例目录。
+
+```sh
+npm ci
+node src/cli.mjs route "11+5" --host generic --contract-version 5 --context
+node src/cli.mjs route "请生成一份可编辑的项目报告" --host generic --contract-version 5 --context
+npm run test:all
+```
+
+正式入口保持当前选择。需要比较现役行为时，将请求参数中的版本设为 `4`。省略版本的初始路由沿用 V3。试用团队可在隔离的 stdio MCP 进程中运行 `node src/mcp-server.mjs`，通过 `health_check` 核对实际服务版本。主机提供的专用目录可以通过下列**进程环境变量**接入。公开示例不包含个人库存。
+
+| 变量 | 需要指定的内容 |
+|---|---|
+| `SKILL_ROUTER_DATA_ROOT` | 现有资料根目录，其中包含 `技能注册表/skills.json` |
+| `SKILL_ROUTER_SKILLS_ROOT` | 上述注册表对应的实际技能库路径 |
+| `SKILL_ROUTER_SOURCES` | 可信的来源目录配置文件，格式见仓库 `config/skill-sources.json` |
+| `SKILL_ROUTER_ON_DEMAND_TARGETS` | 本机已配置的按需启用目标清单，含 `id`、`name` 和 `purpose` |
+
+## 首次路由与阶段查询
+
+`route_task` 接收 `contractVersion: 5`、用户原文、当前 `host` 和会话实际展示的 `runtimeSkills`、`runtimeTools`。结构结果的 `skills` 包含 ID、手册指纹、阶段和匹配依据。实际采用前，调用 `get_skill` 并传入 `expectedContentHash`；变化时重新判断。工具建议给出精确注册名和需要核实的输入或效果。只有目录记录的专用项在 `onDemand` 中单列。
+
+普通请求最多展示三项，逐项点名的合格能力可超过三项。模型已经有可靠解法时可传 `nativeSufficient: true`。明确点名或已遇阻的任务仍评估其能力需求。模型能把用户的表述映射为专业术语时，可用 `taskContext.retrievalHints` 传入原文中的 `evidence` 与少量 `terms`。这些词只帮助查找。宿主提供的 `preferredSkillIds` 应来自用户已明确表达的偏好。
+
+使用同一 stdio 进程、相同宿主和 `routeId` 调用 `search_skills`、`search_capabilities` 或 `plan_recovery` 时，每次均传 `contractVersion: 5`。宿主已经核实目录快照可复用时，可回传 `catalogRevision`；会话展示的插件发生变化时，应传更新后的实际清单。新进程、过期或不同宿主的 ID 返回 `context-required`，此时用完整的当前请求和仍适用的任务范围重新开始。进程内保存至多 64 条任务上下文，一小时未访问即失效。
+
+`taskScope` 表示整项任务持续适用的限制，`invocationContext` 表示当前阶段。两者取交集。用户更改要求后，宿主可传 `revisedRequest`，内容应完整反映新的用户要求及仍适用的限制，并重传相应 `taskScope`。恢复建议中涉及远程查询时，宿主须已核实当前的联网范围。宿主仍需从原文判定分部和条件限制。
+
+一次性 CLI 适合单次查询。多阶段 CLI 调试使用 `node src/cli.mjs session-v5`，将包含 `{query,options}` 的 JSON 数组从标准输入传入，各元素顺序处理。连续启动两个 CLI 进程会得到两个独立的内存状态。
+
+支持直接读取 MCP 结构结果的宿主可以选择 `v5Output: "structured"`，文本客户端可选择 `"text"`，缺省返回简短文本和结构结果。三种方式都不包含完整手册。
+
+## 按需启用与回滚
+
+`src/host-lease-v5.mjs` 是供已有授权的宿主主动调用的可选适配器。创建适配器时提供本机可信开关脚本、配置、目标清单及租约状态文件的绝对路径。对选中的 `catalog-only` 卡，传入匹配的 owner、预期工具名，以及核对授权、刷新并验证工具、实际执行工作的三个回调。实际调用用 `withLease` 包裹。业务失败时仍释放自己的租约；释放失败时保留可核查的租约编号。进程异常退出后，先确认原任务已结束，再通过 `pending` 和 `recover` 核对与恢复。真实认证、断连及业务成功由对应应用读回。
+
+用于检验候选的命令级 MCP 配置只作用于新进程。结束该进程并从原入口新开会话，核对实际握手版本，即可回到现役。若以后进行正式切换，应保留旧入口，并再次读回启动版本、代表性任务和并发租约状态。
+
+## 测量宿主上下文
+
+`node scripts/probe-codex-context.mjs <Codex可执行文件绝对路径> <测试目录绝对路径>` 使用捆绑 CLI 的只读提示输入诊断，分别比较默认、2,048 和 1,024 的单次启动技能预算。它输出消息文本字节、可见技能路径数和全局路由说明是否存在。调整预算会减少首屏技能条目；检索能否找回未展示的专业项，还须用实际库存另测。桌面聊天、CLI 诊断、模型服务端 token 用量和操作系统内存应分别记录。[Codex 配置参考](https://learn.chatgpt.com/docs/config-file/config-reference)
+
+查阅了工具检索与任务通过率、候选排序融合，以及 MCP 社区对客户端按需展示的讨论。最终采用哪些方法由本机留出测试和交付对照决定。[ToolRet](https://aclanthology.org/2025.findings-acl.1258/) · [排序融合研究](https://doi.org/10.1145/1571941.1572114) · [MCP 社区讨论](https://github.com/modelcontextprotocol/modelcontextprotocol/issues/1300)
