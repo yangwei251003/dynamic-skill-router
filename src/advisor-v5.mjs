@@ -65,17 +65,28 @@ function recoverySources(text,raw=text) {
   const channels=new Set();
   const clauses=taskAssessment(text).activeClauses;
   const restrictedResource=clauses.some(clause=>/(?:我的|我提供的|给定的?|给出的?|指定的?|这[个份]|此|私有|公司内部|团队内部)\s*(?:[\w.-]+\s*){0,2}(?:仓库|项目|组织|日历|邮箱|文件|链接|网址|网站|域名|工单|账号)|\b(?:my|private|provided|given|specified|this|designated)\s+(?:(?:github|google|outlook)\s+)?(?:repository|repo|org|account|calendar|mailbox|file|url|domain|site)\b/iu.test(clause))
+    || clauses.some(clause=>/(?:我给的|我提供的?|随附的?|指定的?|给定的?)\s*(?:这?[一二三四五两几\d]+[份篇项条个])?(?:公开)?(?:资料|附件|论文|文献|来源|数据|材料)/iu.test(clause))
     || /https?:\/\/[^\s<>]+/iu.test(instructionText(raw));
   if (restrictedResource) return {channels,bounded:true};
+  let webPurpose;
   for (const clause of clauses) {
-    const searches=/查找|查询|检索|搜索|搜集|搜寻|搜一下|寻找|(?:仓库|商店|市场|网上)找|\b(?:search|look up|look for|find)\b/iu.test(clause);
+    const searches=/查阅|调研|查证|查找|查询|检索|搜索|搜集|搜寻|搜一下|寻找|(?:仓库|商店|市场|网上)找|\b(?:research|consult|search|look up|look for|find)\b/iu.test(clause);
     if (!searches) continue;
     if (/\bgithub\b/iu.test(clause) && /(?:公开|开源).{0,8}(?:仓库|项目)|\b(?:public|open.source)\s+(?:(?:github|git)\s+)?(?:repositories|repos|projects)\b/iu.test(clause)) channels.add('repositories');
     if (/插件(?:市场|商店)|\bplugin marketplace\b/iu.test(clause)) channels.add('marketplace');
     if (/公开(?:互联网|网络|网页)|(?:全网|网上|联网)(?:检索|搜索)|(?:检索|搜索)(?:整个)?互联网|\b(?:public web|open web|search the web|search the internet)\b/iu.test(clause)) channels.add('web');
+    // "查阅最新公开资料" expressly calls for public research. A named host,
+    // account, supplied paper or designated set cannot be mapped to open web.
+    const openResearch=/公开(?:的)?(?:资料|数据|文献|报道|研究|来源|信息)|\bpublic(?:ly available)? (?:sources?|data|research|publications?|information)\b/iu.test(clause);
+    const namedSource=/(?:仅|只)(?:限|在|从|访问)|(?:在|从)\s*(?:github|gitlab|google|outlook|[^\s，。]{1,12}(?:网站|官网|网站上|数据库|档案馆))|\bon (?:github|gitlab)\b/iu.test(clause);
+    if (openResearch && !namedSource) {
+      channels.add('web');
+      webPurpose=clauses.some(c=>/一手(?:研究|论文|文献)|(?:原始|首发)(?:论文|研究)|\bprimary (?:research|papers?|studies)\b/iu.test(c))
+        ? 'primary research papers and original sources' : 'public primary sources';
+    }
   }
   const bounded=channels.size>0 || clauses.some(c=>/(?:在|从|查阅|查看|读取|核对)\s*(?:[\w.-]+\s*)?(?:github|gitlab|google|outlook|日历|邮箱|仓库|官网|文档)|\b(?:github|gitlab|calendar|mailbox)\b/iu.test(c));
-  return {channels,bounded};
+  return {channels,bounded,webPurpose};
 }
 
 function recoveryAdvice(plan, constraints, networkConfirmed, originalSource, currentSource) {
@@ -88,7 +99,11 @@ function recoveryAdvice(plan, constraints, networkConfirmed, originalSource, cur
     .filter(item => plan.searchTools?.[item.channel] && originalSource.channels.has(item.channel)
       && (!currentSource.bounded || currentSource.channels.has(item.channel))
       && (item.channel!=='repositories' || /(?:^|__)github(?:__|_)search_(?:repositories|repos)$/iu.test(plan.searchTools.repositories)))
-    .map(item => ({channel:item.channel, tool:plan.searchTools[item.channel], query:item.query}));
+    .map(item => {
+      const purpose=item.channel==='web' && (currentSource.webPurpose || originalSource.webPurpose);
+      const query=purpose && plan.capabilityNeed ? plan.capabilityNeed+' '+purpose : item.query;
+      return {channel:item.channel,tool:plan.searchTools[item.channel],query};
+    });
   return {reason:plan.reason, checks:['inspect-permitted-evidence', ...(!restricted && !queries.length ? ['host-check-current-source-scope'] : []), 'verify-original-acceptance'],
     ...(queries.length ? {queries} : {})};
 }

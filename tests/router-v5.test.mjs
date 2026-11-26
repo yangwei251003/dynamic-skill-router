@@ -78,6 +78,13 @@ test('coarse network actions cannot generate public recovery queries for private
   }
   const web=routeTaskV5('请搜索公开网络上的资料。',opts);
   assert.deepEqual(web.recovery.queries.map(x=>x.channel),['web']);
+  const openResearch='查阅最新公开资料和一手论文，核对证据。';
+  const publicResult=routeTaskV5(openResearch,opts);
+  assert.deepEqual(publicResult.recovery.queries.map(x=>x.channel),['web']);
+  assert.match(publicResult.recovery.queries[0].query,/primary research papers and original sources/u);
+  assert.equal(routeTaskV5(openResearch,{...opts,invocationContext:{allowedActions:['read','search']}}).recovery.queries,undefined);
+  assert.equal(routeTaskV5('查阅我提供的公开资料和一手论文。',opts).recovery.queries,undefined);
+  assert.equal(routeTaskV5('仅在 GitHub 查阅公开资料。',opts).recovery.queries,undefined);
   const unknownProvider=routeTaskV5('在 GitHub 搜索公开仓库。',{...opts,runtimeTools:[{name:'mcp__other__search_repositories',available:true}]});
   assert.equal(unknownProvider.recovery.queries,undefined);
 });
