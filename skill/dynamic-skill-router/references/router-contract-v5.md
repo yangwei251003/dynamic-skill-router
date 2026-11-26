@@ -8,10 +8,12 @@ V5 将技能和工具建议交给正在处理任务的模型。它在本机读�
 
 ```sh
 npm ci
-node src/cli.mjs route "11+5" --host generic --contract-version 5 --context
-node src/cli.mjs route "请生成一份可编辑的项目报告" --host generic --contract-version 5 --context
+node scripts/isolated-node.mjs src/cli.mjs route "11+5" --host generic --contract-version 5 --context
+node scripts/isolated-node.mjs src/cli.mjs route "请使用 example-code-review 审查本次代码变更" --host generic --contract-version 5 --context
 npm run test:all
 ```
+
+第一例应返回 `native` 且没有技能卡。第二例应返回 `consult`、`example-code-review` 和手册指纹。
 
 正式入口保持当前选择。需要比较现役行为时，将请求参数中的版本设为 `4`。省略版本的初始路由沿用 V3。试用团队可在隔离的 stdio MCP 进程中运行 `node src/mcp-server.mjs`，通过 `health_check` 核对实际服务版本。主机提供的专用目录可以通过下列**进程环境变量**接入。公开示例不包含个人库存。
 
