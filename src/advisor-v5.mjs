@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { taskAssessment } from './advisor-v4.mjs';
 import { discoverSkills } from './discovery-v4.mjs';
-import { adviseCapabilities } from './capabilities-v4.mjs';
+import { adviseCapabilities, discoverCapabilities } from './capabilities-v4.mjs';
 import { invocationConstraints } from './invocation-constraints.mjs';
 import { exactToolProhibited, instructionText } from './request-evidence.mjs';
 import { planRecovery, useFastPath } from './recovery-v4.mjs';
 import { retrieveSkillsV5 } from './retrieval-v5.mjs';
 import { findOnDemand } from './on-demand-v5.mjs';
+import { matchRegisteredTools } from './tool-matching-v5.mjs';
 
 // Process-local to one stdio host. No prompts, runtime inventories or preferences go to disk.
 const sessions = new Map();
@@ -67,12 +68,17 @@ function recoveryAdvice(plan, constraints) {
 }
 
 function toolAdvice(task, options, constraints) {
-  const result = adviseCapabilities(task, {...options, capabilityLimit:10});
+  const inventory = options.capabilityIndex ?? discoverCapabilities(options);
+  const result = adviseCapabilities(task, {...options, capabilityIndex:inventory, capabilityLimit:10});
+  const visibleNames = new Set(inventory.capabilities.filter(entry => entry.kind==='tool' && entry.callable===true).map(entry => entry.name));
+  const gatedNames = new Set(result.candidates.filter(card=>['skip','defer'].includes(card.decision)).map(card=>card.name));
+  const directMatches = matchRegisteredTools(task, options, constraints)
+    .filter(card=>visibleNames.has(card.name) && !gatedNames.has(card.name));
   const consultations = (result.capabilityConsultations ?? []).filter(card =>
     ['consult','check-scope'].includes(card.decision) && card.availability?.callable === true)
     .map(card => ({...card, id:'tool:'+card.name, kind:'tool', explicit:true,
       intentMatches:['host-matched-evidence'], phase:options.phase || 'discovery'}));
-  const relevant = [...consultations, ...result.candidates].filter(card => card.kind === 'tool'
+  const relevant = [...consultations, ...directMatches, ...result.candidates].filter(card => card.kind === 'tool'
     && !['defer','skip','discover-first'].includes(card.decision)
     && card.availability?.callable === true
     && (card.explicit || card.intentMatches?.length || task.activeText.includes(card.name)));
@@ -105,12 +111,17 @@ function assessRoute(query, original, options, routeId, kind) {
     runtimeTools:options.runtimeTools, runtimeCapabilities:options.runtimeCapabilities};
   const constraints = invocationConstraints(task, scopeOptions);
   const recovery = planRecovery(task, scopeOptions);
-  const fast = kind === 'route' && !task.explicitSkills.length && !options.taskContext?.explicitSkills?.length
-    && useFastPath(task, options, recovery);
+  const instructions = instructionText(evidenceText);
+  const paperOnly = /(?:只写|只需|仅需|仅比较|仅讨论|只解释|仅说明|only (?:explain|compare|discuss))/iu.test(instructions)
+    && /(?:不(?:要|得)?|禁止|请勿)(?:使用|运行|启动|调用)(?:任何|所有|外部)?(?:软件|工具|应用)|without (?:running|using) (?:any )?(?:software|tools)/iu.test(instructions)
+    && !/(?:查阅|阅读|参考|consult)\s*.{0,18}(?:手册|技能|skill|manual)/iu.test(task.activeText);
+  const fast = !task.explicitSkills.length && !options.taskContext?.explicitSkills?.length
+    && (paperOnly || kind === 'route' && useFastPath(task, options, recovery));
   const result = {contractVersion:5, routeId, mode:fast ? 'native' : 'consult', skills:[], tools:[],
     constraints:visibleScope(constraints)};
   if (!fast) {
-    const scoped = {...options, invocationContext, routeId, useFeedback:false};
+    const scoped = {...options, invocationContext, routeId, useFeedback:false,
+      nativeSufficient:recovery.triggered ? false : options.nativeSufficient};
     if (kind !== 'tools' && kind !== 'recovery') {
       const index = options.index ?? discoverSkills(scoped);
       result.catalogRevision = index.revision;

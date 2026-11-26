@@ -30,6 +30,7 @@ const taskContextSchema = z.object({
   objective: z.string().optional(), actions: z.array(z.string()).optional(), deliverables: z.array(z.string()).optional(),
   domain: z.string().optional(), background: z.string().optional(), explicitSkills: z.array(z.string()).optional(),
   constraints: z.array(z.string()).optional(), nativeApproach: z.string().optional(),
+  retrievalHints:z.array(z.object({evidence:z.string().min(2).max(240), terms:z.array(z.string().min(1).max(80)).max(4)})).max(6).optional().describe('V5 only. Current-model terminology grounded in exact active user words; affects lookup only.'),
   capabilityRequests:z.array(z.object({toolNames:z.array(z.string().refine(v=>v.trim().length>0)).min(1),evidenceRefs:z.array(z.string().refine(v=>v.trim().length>0)).min(1),reason:z.string().optional()})).max(10).optional(),
   complexity: z.enum(['low', 'medium', 'high']).optional(), complexityEvidence: z.array(z.string()).optional(),
 });

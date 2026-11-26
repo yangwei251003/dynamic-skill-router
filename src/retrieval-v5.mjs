@@ -1,6 +1,6 @@
 import {taskAssessment} from './advisor-v4.mjs';
 import {invocationConstraints} from './invocation-constraints.mjs';
-import {instructionClauses, instructionText, requestSegments, webSearchToolProhibited} from './request-evidence.mjs';
+import {instructionClauses, instructionText, requestSegments, webSearchToolProhibited, imageToolPurposes} from './request-evidence.mjs';
 import {inferSkillStage} from './skill-staging.mjs';
 import {prohibitedDeclaredProduct, taskPurposeMatches} from './task-purpose-v4.mjs';
 
@@ -36,6 +36,11 @@ const concepts = new Map(Object.entries({
   drawing: ['原理图', '电路图', 'schematic'], circuit: ['电路板', '印制板', 'pcb'],
   diagram: ['流程图', 'flowchart'], research: ['文献检索', '论文检索', '学术检索', 'academic search', 'literature search'],
   database: ['数据库', 'database'], accessibility: ['无障碍', 'accessibility'],
+  movement: ['起跳', '跳跃', '跳台', '角色移动', 'platformer', 'platforming', 'jumping', 'jump', 'character movement'],
+  keyboard: ['键盘', '按键', 'keyboard', 'keystroke'],
+  focus: ['焦点', '读屏', '屏幕阅读器', 'screen reader', 'keyboard focus'],
+  symbolmath: ['符号运算', '符号化简', '符号计算', 'symbolic mathematics', 'symbolic computation', 'computer algebra'],
+  simulation: ['离散事件', '仿真队列', 'discrete event', 'discrete-event', 'queueing simulation'],
 }));
 // Preserve ordinary precision for English identifiers, including names such as
 // canvas vs. Canva. Latin terms match whole words, Chinese phrases match spans.
@@ -56,7 +61,15 @@ function tokens(text) {
   const runs = text.match(/[a-z][a-z0-9]*|\p{Script=Han}{2,}/gu) || [];
   for (const run of runs) {
     const parts = /^[a-z]/u.test(run) ? [run] : Array.from(segmenter.segment(run), word => word.segment);
-    for (const part of parts) if (part.length >= 2 && !stop.has(part)) found.add(part);
+    for (const part of parts) {
+      if (part.length < 2 || stop.has(part)) continue;
+      found.add(part);
+      // Common inflection differences between a class name, a family of types and a catalog title.
+      if (/^[a-z]{4,}s$/u.test(part) && !/(ss|us|is)$/u.test(part)) {
+        const singular = part.endsWith('ies') ? part.slice(0,-3)+'y' : part.slice(0,-1);
+        if (!stop.has(singular)) found.add(singular);
+      }
+    }
   }
   for (const [concept, aliases] of concepts) {
     if (aliases.some(alias => literal(text, alias))) found.add('@' + concept);
@@ -103,7 +116,7 @@ function buildIndex(index) {
     if (!validNames.length) continue;
     const identity = validNames.map(name => name.split(':').at(-1)).join(' ');
     const triggers = asList(skill.triggers).map(normalize).filter(Boolean);
-    const lead = normalize(skill.summaryZh || skill.description).split(/[。！？!?\n]|\.(?=\s)/u).slice(0,2).join(' ').slice(0,400);
+    const lead = normalize(skill.summaryZh || skill.description).slice(0,1000);
     const fields=indexedFields(lead,triggers,identity);
     const doc = {skill, names:validNames, triggers, identity, lead, fields, phase:inferSkillStage(skill)};
     const n = docs.push(doc) - 1;
@@ -240,6 +253,16 @@ export function retrieveSkillsV5(index, query, options={}) {
   const matches = new Map();
   const add = n => {if (!matches.has(n)) matches.set(n, []); return matches.get(n);};
   const queryTerms = tokens(active);
+  const evidenceClauses = assessment.activeClauses.map(normalize);
+  for (const hint of asList(options.taskContext?.retrievalHints).slice(0,6)) {
+    const evidence = normalize(hint.evidence);
+    if (evidence.length < 2 || !evidenceClauses.some(clause => clause.includes(evidence))) continue;
+    for (const alias of asList(hint.terms).slice(0,4)) {
+      for (const term of tokens(normalize(alias).slice(0,80))) queryTerms.add(term);
+    }
+  }
+  const bansCreation = instructionClauses(instructionText([options.originalRequest,query].filter(Boolean).join('\n')))
+    .some(clause => !future.test(clause) && /(?:不(?:要|得|用|再)?|禁止|请勿|无需)\s*(?:实际)?(?:生图|生成|绘制|创建)(?:任何|新的?|一张)?(?:图片|图像|插画|照片)|\b(?:do not|don't|never|without)\s+(?:generat\w*|creat\w*|draw\w*)\s+(?:(?:a|an|new|any)\s+)*(?:images?|illustrations?|pictures?)\b/iu.test(clause));
   const webSearchBanned = webSearchToolProhibited(query);
   const transcriptOnly = queryTerms.has('@transcript') && !/(?:并|然后|还要|and then|also).{0,16}(?:制作|生成|剪辑|拍摄|make|produce|edit).{0,8}(?:视频|短片|video)/iu.test(active);
   if (assessment.activeClauses.some(c => /(?:文献|论文|academic papers?)/iu.test(c) && /查阅|检索|查找|搜索|调研|查证|look up|find|search/iu.test(c))) queryTerms.add('@research');
@@ -265,9 +288,13 @@ export function retrieveSkillsV5(index, query, options={}) {
   }
   const assessAction = actionWords.test(active);
   const phase = options.phase ?? options.invocationContext?.phase;
+  const rareThreshold = Math.min(2.8, Math.log1p((docs.length+1)/2));
+  const supportingThreshold = Math.min(1.6, rareThreshold);
   const result = [];
   for (const [n,hits] of matches) {
     const doc=docs[n];
+    if (bansCreation && (/imagegen|text[- ]to[- ]image|generat(?:e|or|ion)[-_ ](?:image|photo)|(?:image|photo)[-_ ]generat|文生图|生图|图像生成|图片生成/u.test(doc.identity+' '+doc.lead)
+        || imageToolPurposes(doc.lead).create)) continue;
     if (unavailable(doc,options,disabled,visibleTools) || blockedByScope(doc,constraints,negative,webSearchBanned)) continue;
     if (options.source && doc.skill.sourceId!==options.source && !asList(doc.skill.origins).some(o=>o.sourceId===options.source)) continue;
     const provider=providerDocs.get(n);
@@ -305,7 +332,11 @@ export function retrieveSkillsV5(index, query, options={}) {
     if (!explicit && !literalTrigger && queryTerms.has('@slides') &&
         (/(?:image2ppt|图片转|图像转|扫描件转)/u.test(doc.identity) && !queryTerms.has('@photo') && !/截图|扫描|screenshot|scan/iu.test(active) ||
          /(?:paper2ppt|论文汇报)/u.test(doc.identity) && !/论文|期刊|文献|\b(?:paper|journal|thesis)\b/iu.test(active))) continue;
-    if (!explicit && !exactIdentity && !literalTrigger && !paired.length &&
+    // A named library/type plus another independent object can be a concrete
+    // request even when expressed entirely as symptoms or desired behavior.
+    const strongObject = identity.some(anchor => !genericTopics.has(anchor.term) && anchor.idf >= rareThreshold &&
+      filtered.some(h => h.term !== anchor.term && h.idf >= supportingThreshold));
+    if (!explicit && !exactIdentity && !literalTrigger && !paired.length && !strongObject &&
         !(assessAction && (specific || primaryArtifact || multipleObjects || anchored.length>=2 || governanceContext || searchPurpose))) continue;
     const evidence = filtered.sort((a,b)=>b.weight*b.idf-a.weight*a.idf).slice(0,4);
     const score = (explicit?1000:0)+(exactIdentity?36:0)+(literalTrigger?20:0)+(paired.length?24:0)+
