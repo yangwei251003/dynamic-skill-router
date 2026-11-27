@@ -11,13 +11,15 @@ function readTargets(file) {
     const stat = fs.statSync(file, {bigint:true});
     if (cached?.file === file && cached.time === stat.mtimeNs && cached.size === stat.size) return cached.targets;
     const data = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
-    const targets = (Array.isArray(data.targets) ? data.targets : []).filter(item =>
+    if (!Array.isArray(data?.targets)) return null;
+    const targets = data.targets.filter(item => item && typeof item.id === 'string' &&
       /^[a-z0-9][a-z0-9._-]{1,90}$/i.test(item.id) && typeof item.name === 'string' && typeof item.purpose === 'string');
     cached = {file, time:stat.mtimeNs, size:stat.size, targets};
     return targets;
   } catch (error) {
     if (error.code === 'ENOENT') return [];
-    throw new Error('Cannot read the configured on-demand target catalog', {cause:error});
+    if (error instanceof SyntaxError || typeof error.code === 'string') return null;
+    throw error;
   }
 }
 
@@ -28,7 +30,9 @@ export function findOnDemand(task, options, constraints) {
   const file = options.onDemandFile ?? process.env.SKILL_ROUTER_ON_DEMAND_TARGETS ?? path.join(defaultRoot(), 'targets.json');
   const active = task.activeText.toLowerCase();
   const visible = (options.runtimeTools ?? []).filter(tool => tool.available !== false);
-  return readTargets(file).filter(target => {
+  const targets = readTargets(file);
+  if (targets === null) return null;
+  return targets.filter(target => {
     const names = [target.id, target.name].map(s => s.toLowerCase());
     if (names.some(name => exactToolProhibited(task.rawText, name))) return false;
     const present = names.some(name => {

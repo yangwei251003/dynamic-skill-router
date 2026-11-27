@@ -14,6 +14,7 @@ import { recordOutcomeV4 } from './feedback-v4.mjs';
 
 const [command = 'help', ...args] = process.argv.slice(2);
 const output = value => process.stdout.write(typeof value === 'string' ? value+'\n' : JSON.stringify(value,null,2)+'\n');
+const continuationKinds = new Map([['search','skills'],['search-capabilities','tools'],['recover','recovery']]);
 function parse(values) {
   const words=[],options={}; let contextMode=false,jsonInput=false;
   const strings={'--host':'host','--profile':'qualityProfile','--current-model':'currentModel','--project-root':'projectRoot','--route-id':'routeId','--source':'source','--domain':'domain','--phase':'phase','--output':'outputPath','--routing-mode':'routingMode'};
@@ -46,7 +47,11 @@ try {
     if(!Array.isArray(calls)||!calls.length||calls.length>64)throw new Error('Expected 1 to 64 calls');
     const [initial,...stages]=calls;
     const result=routeTaskV5(initial.query,initial.options);
-    output([result,...stages.map(call=>continueTaskV5(call.query,{...call.options,routeId:result.routeId}))]);
+    output([result,...stages.map(call=>{
+      const kind = call.command === undefined ? 'all' : continuationKinds.get(call.command);
+      if (!kind) throw new Error('Unsupported V5 session command');
+      return continueTaskV5(call.query,{...call.options,routeId:result.routeId},kind);
+    })]);
   }else if(command==='report-outcome'){
     if(args.some(arg=>!['--input-json','--dry-run'].includes(arg)) || new Set(args).size!==args.length)
       throw new Error('report-outcome accepts only --input-json and --dry-run; provide a V4 JSON record on stdin');
@@ -70,10 +75,10 @@ try {
         && (command === 'search' || (['route','plan'].includes(command) && options.contractVersion === 4))) {
       options.useFeedback = true;
     }
-    if(options.contractVersion===5 && ['recover','search','search-capabilities'].includes(command)){
+    if(options.contractVersion===5 && continuationKinds.has(command)){
       query||=fs.readFileSync(0,'utf8').trim();
       if(!options.routeId)throw new Error('Continuation requires a V5 routeId');
-      output(continueTaskV5(query,options));
+      output(continueTaskV5(query,options,continuationKinds.get(command)));
     }else if(command==='recover'){
       query||=fs.readFileSync(0,'utf8').trim();if(!options.routeId)throw new Error('recover requires --route-id');
       output({routeId:options.routeId,...planRecovery({...taskAssessment(query,options.taskContext),rawText:query},options)});

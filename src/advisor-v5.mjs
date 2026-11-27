@@ -184,6 +184,7 @@ function assessRoute(query, original, options, routeId, kind) {
   const constraints = invocationConstraints(task, scopeOptions);
   const recovery = planRecovery(task, scopeOptions);
   const fast = !task.explicitSkills.length && !options.taskContext?.explicitSkills?.length
+    && !options.taskContext?.capabilityRequests?.length
     && (paperOnly || kind === 'route' && useFastPath(task, options, recovery));
   const result = {contractVersion:5, routeId, mode:fast ? 'native' : 'consult', skills:[], tools:[],
     constraints:visibleScope(constraints)};
@@ -213,7 +214,8 @@ function assessRoute(query, original, options, routeId, kind) {
     if (kind !== 'skills' && kind !== 'recovery') {
       result.tools = toolAdvice(task, scoped, constraints);
       const candidates = findOnDemand(task, scoped, constraints);
-      if (candidates.length) result.onDemand = candidates;
+      if (candidates === null) result.inventoryWarnings = ['on-demand-catalog-unavailable'];
+      else if (candidates.length) result.onDemand = candidates;
     }
     // Prefer one representative of each useful kind before showing close alternatives.
     if (kind === 'route' || kind === 'all') {
@@ -343,6 +345,7 @@ export function formatAgentContextV5(result) {
   for (const item of result.skills) lines.push(`skill ${item.id} · ${item.why} · ${item.hash ?? ''}`);
   for (const item of result.tools) lines.push(`tool ${item.name} · ${item.decision} · ${item.why} · ${item.checks.join(', ')}`);
   for (const item of result.onDemand ?? []) lines.push(`catalog-only ${item.id} · ${item.why} · verify before host lease`);
+  if (result.inventoryWarnings?.length) lines.push(result.inventoryWarnings.join(', '));
   if (Object.keys(result.constraints ?? {}).length) lines.push(JSON.stringify(result.constraints));
   if (result.recovery) lines.push(JSON.stringify(result.recovery));
   return lines.join('\n');
@@ -358,6 +361,7 @@ export function formatModelAdviceV5(result, {includeRouteId = true} = {}) {
     lines.push([card.name,card.phase,card.decision,card.why,...card.checks].filter(Boolean).join(' · '));
   }
   for (const card of result.onDemand ?? []) lines.push(`仅目录可见 ${card.id} · ${card.why} · 启用前核实`);
+  if (result.inventoryWarnings?.includes('on-demand-catalog-unavailable')) lines.push('按需能力目录暂不可读，可继续使用当前可用能力');
   if (result.deliveryChecks?.length) lines.push('验收 '+result.deliveryChecks.join(' '));
   if (Object.keys(result.constraints ?? {}).length) lines.push('约束 '+JSON.stringify(result.constraints));
   if (result.recovery) lines.push('恢复 '+JSON.stringify(result.recovery));

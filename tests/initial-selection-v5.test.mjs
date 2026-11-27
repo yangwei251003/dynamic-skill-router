@@ -33,3 +33,31 @@ test('named alternatives to one producer are preserved unless the host disabled 
   assert.deepEqual(new Set(ids(routeTaskV5(query,options))),new Set([word.id,otherWord.id]));
   assert(!ids(routeTaskV5(query,{...options,disabledSkillIds:[otherWord.id]})).includes(otherWord.id));
 });
+
+test('matching Word and PDF outputs do not require a Markdown to PDF converter', () => {
+  const markdownPdf = skill('markdown-pdf','pdf-creator','把 Markdown 文档渲染成 PDF。',{triggers:['PDF']});
+  const configured = {...options,index:{skills:[word,markdownPdf]}};
+  const singleSource = routeTaskV5('排一张可编辑的中文单页领件指引，交付 guide.docx 和相应的 guide.pdf。',configured);
+  assert.deepEqual(ids(singleSource),[word.id]);
+  const separateSources = routeTaskV5('创建 Word 文档，交付 guide.docx，并从 appendix.md 生成独立的 Markdown 转 PDF 附录。',configured);
+  assert.deepEqual(new Set(ids(separateSources)),new Set([word.id,markdownPdf.id]));
+});
+
+test('image slide production avoids unrelated editors, converters and unrequested slide packaging', () => {
+  const rasterGenerator = skill('raster:imagegen','imagegen','Generate images from prompts.',{triggers:['imagegen']});
+  const imageDeck = skill('picture-deck','Image deck composer','使用 imagegen 为每页制作一张图并合成为 .pptx。');
+  const deckEditor = skill('deck-editor','pptx','Create and edit PowerPoint decks with slide masters and text boxes.');
+  const converter = skill('sample-image2ppt','图片转幻灯片','Convert slide images and screenshots into editable PowerPoint.');
+  const configured = {...options,index:{skills:[rasterGenerator,imageDeck,deckEditor,converter]}};
+  const scenario = '用 imagegen 为每页单独生成一张幻灯片图像';
+  assert.deepEqual(new Set(ids(routeTaskV5(scenario,configured))),new Set([rasterGenerator.id,imageDeck.id]));
+  assert.deepEqual(ids(routeTaskV5(scenario + '，只交付五张 PNG，不需要 PPTX。',configured)),[rasterGenerator.id]);
+  assert.deepEqual(ids(routeTaskV5('Use imagegen to generate one image per slide. Deliver only PNGs.',configured)),[rasterGenerator.id]);
+  const explicit = routeTaskV5(scenario + '，然后使用 $sample-image2ppt 将这些图片转为可编辑 PPT。',configured);
+  assert(explicit.skills.some(card=>card.id===converter.id && card.explicit));
+  const editableDeck = routeTaskV5('制作可编辑的 PPT，每页不可做成一张图片。',configured);
+  assert(!ids(editableDeck).includes(converter.id));
+  const fromImages = routeTaskV5('将已有的幻灯片截图还原成可编辑 PPTX。',configured);
+  assert.equal(ids(fromImages)[0],converter.id);
+  assert(!ids(fromImages).includes(rasterGenerator.id));
+});

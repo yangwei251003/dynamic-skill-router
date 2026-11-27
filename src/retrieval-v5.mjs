@@ -362,8 +362,8 @@ export function retrieveSkillsV5(index, query, options={}) {
     if (provider && !provider.unique && !hits.some(hit => !tokens(provider.name).has(hit.term))) continue;
     const group = namedDocs.get(n) ?? provider?.name;
     const explicit = Boolean(group);
-    if (!explicit && unrequestedSpecialization(doc,purposes,active)) continue;
     const role = artifactRole(doc,purposes);
+    if (!explicit && unrequestedSpecialization(doc,purposes,active,role)) continue;
     if (requests.size && !explicit && doc.skill.runtimeIdentities?.some(binding => requests.has(normalize(binding.id)) && !binding.available)) continue;
     // Same meaning in both languages contributes one independent object.
     const matchedConcepts = hits.filter(h => h.term.startsWith('@'));

@@ -4,7 +4,7 @@
 
 ## 移植的范围
 
-移植相同的路由源码和 V4 字段、完整 MCP 接口、CLI 后备、Skill 入口、二十张按需方法卡及通用全局工作规则。当前核心版本见 `src/version.mjs`，本页验证基线为 **4.3.21**；服务名统一为 `dynamic_skill_router`。不需要单独的路由器 API Key。
+移植 V5 路由源码、完整 MCP 接口、CLI 后备、Skill 入口及通用全局工作规则。当前核心版本见 `src/version.mjs`。本页使用 V5 契约，服务名为 `dynamic_skill_router`，兼容既有 V3/V4 调用。安装无需路由器专用 API Key。
 
 Skill、MCP、插件和登录状态来自安装者自己的电脑；本机能力盘点随之不同。模型、宿主权限、软件与认证条件会影响实际成果。作者的个人工具库、账号、反馈历史、仪表板和私人插件包装不在公开仓库内；不能承诺另一台电脑的所有业务成果一致。完整接入以以下实际验收为准，不能仅运行演示。
 
@@ -61,15 +61,15 @@ SKILL_ROUTER_LOG_ROOT = "LOG_ROOT"
 
 读取 [全局规则模板](../examples/codex-global-rules.md)，把 `{{ROUTER_ROOT}}`、`{{DATA_ROOT}}`、`{{LOG_ROOT}}` 替换为本机克隆、私有数据、日志目录后，将其中两个完整标记块合并到当前真正生效的全局指令文件。通常为 Codex 用户目录的 `AGENTS.md`；若有非空 `AGENTS.override.md`，应核实其优先级，不仅修改被覆盖的文件。只合并路由器标记块，保留其余规则，写前重新读最新内容，写后读回。模板含与作者一致的通用路由/质量原则和“深入而不是更大”；不搬运其个人资料和既有授权。CLI 后备也要给子进程传相同的私有环境，不能只在 MCP 配置中设置。
 
-详细方法已包含在 `config/task-methods.json`（十二方法与补充机制，共二十张）；按具体缺口选择 0–2 项，不固定套流程。普通任务先传完整用户请求、`host: codex`、`contractVersion: 4`；当前项目传 `projectRoot`，当前可用插件技能传 `runtimeSkills`、真实工具传 `runtimeTools`。宿主可能将名称显示为 `mcp__dynamic_skill_router__route_task`，这是同一个服务接口。
+普通任务先传完整用户请求、`host: codex`、`contractVersion: 5` 与 `v5Output: "model"`。当前项目传 `projectRoot`，当前可用插件技能传 `runtimeSkills`，与任务相关的真实工具传 `runtimeTools`。宿主可能将名称显示为 `mcp__dynamic_skill_router__route_task`。[阶段查询与手册校验](../skill/dynamic-skill-router/references/router-contract-v5.md)
 
 ## 5. 完整验收
 
 先运行私有配置下的直接 CLI，给子进程设置与 MCP 相同的 `SKILL_ROUTER_DATA_ROOT`、`SKILL_ROUTER_LOG_ROOT`：
 
 ```sh
-node src/cli.mjs health --host codex --contract-version 4
-node src/cli.mjs coverage --host codex --contract-version 4
+node src/cli.mjs health --host codex --contract-version 5
+node src/cli.mjs coverage --host codex --contract-version 5
 ```
 
 不要以 `npm run health/list/demo` 验收本机接入：这些命令故意使用隔离示例。可另运行 `npm run test:all` 和 `npm run test:transfer` 检查公开代码；合成测试不证明目标宿主已加载。
@@ -78,11 +78,11 @@ node src/cli.mjs coverage --host codex --contract-version 4
 
 | 检查 | 必需的证据 |
 |---|---|
-| 版本与完整接口 | 实际调用 MCP `health_check({host:"codex",contractVersion:4})`，版本与所安装 `src/version.mjs` 一致；宿主能发现下列全部 11 项 |
+| 版本与完整接口 | 实际调用 MCP `health_check({host:"codex",contractVersion:5})`，版本与所安装 `src/version.mjs` 一致，宿主能发现下列全部 11 项 |
 | 本机 Skill | `list_skills` 显示本机路径；选一个确实存在的本机 Skill，以明确名称路由，在适合它的阶段复用 `routeId` 查询，再用 `get_skill` 与 `expectedContentHash` 读完整正文、核对哈希 |
 | 本机外部能力 | 传本会话真实工具清单，用 `search_capabilities` 返回相关精确工具名；配置发现与可调用分开记录。不启动所有专用服务；没有工具时如实记缺口 |
-| 快速路径 | 新的简单任务例如 `1+1`，核对 `mode: fast`、`scannedSkills:false`、`scannedCapabilities:false` |
-| 方法与恢复 | 复杂任务能返回按需方法建议；同一路线 `plan_recovery` 接收真实能力缺口。模拟阻塞只作测试，不说成真实任务失败 |
+| 快速路径 | 用 `route_task` 的结构化模式验证简单任务例如 `1+1`，核对 `mode: native`，技能和工具列表为空 |
+| 方法与恢复 | 以真实能力缺口调用同一路线的 `plan_recovery`，核对返回保留原任务限制 |
 | 私有反馈 | 先用 CLI `report-outcome --input-json --dry-run` 校验，再记录一项实际观察结果，核对日志只写 `LOG_ROOT`；未验证可写 `unknown`，未知模型不猜 `modelId`，不能用自评证明改善 |
 | 全局规则 | 新会话可读到已替换路径的路由与深入优先原则；普通任务无需再点名路由器。若只完成文件配置，标记“等待新会话验收” |
 

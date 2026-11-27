@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import {spawnSync} from 'node:child_process';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { routeTaskV5, continueTaskV5, formatModelAdviceV5 } from '../src/advisor-v5.mjs';
@@ -133,6 +134,29 @@ test('disabled service discovery is separate from execution and accounts for vis
   assert.equal(found.onDemand[0].owner,found.routeId);
   assert.equal(routeTaskV5(task,{...options,invocationContext:{readOnly:true}}).onDemand,undefined);
   assert.equal(routeTaskV5(task,{...options,runtimeTools:[{name:'mcp__layoutdesk__render',server:'layoutdesk'}]}).onDemand,undefined);
+  writeFileSync(onDemandFile,'{');
+  const degraded = routeTaskV5(task,options);
+  assert.deepEqual(degraded.inventoryWarnings,['on-demand-catalog-unavailable']);
+  assert.equal(degraded.onDemand,undefined);
+  assert.match(formatModelAdviceV5(degraded),/按需能力目录暂不可读/u);
+  writeFileSync(onDemandFile,JSON.stringify({targets:[null,{id:'layoutdesk',name:'LayoutDesk',purpose:'版式渲染'}]}));
+  assert.equal(routeTaskV5(task,options).onDemand[0].id,'layoutdesk');
+});
+
+test('persistent CLI applies the same capability-specific continuation as MCP', () => {
+  const first = {query:'10+7',options:{...request, capabilityIndex:{capabilities:[]}}};
+  const query = '请使用 example-code-review 审查代码';
+  const input = [first,{query,command:'search-capabilities',options:{capabilityIndex:{capabilities:[]}}},
+    {query,command:'search',options:{index:{skills:[{id:'example-code-review',name:'example-code-review',description:'Review code'}]}}}];
+  const child = spawnSync(process.execPath,[path.join(ROUTER_ROOT,'src/cli.mjs'),'session-v5'],{
+    input:JSON.stringify(input),encoding:'utf8',timeout:10000,
+  });
+  assert.equal(child.status,0,child.stderr);
+  const [start,tools,skills] = JSON.parse(child.stdout);
+  assert.equal(tools.routeId,start.routeId);
+  assert.equal(skills.routeId,start.routeId);
+  assert.deepEqual(tools.skills,[]);
+  assert.equal(skills.skills[0]?.id,'example-code-review');
 });
 
 test('stdio V3/V4/V5 coexist and V5 can continue across actual RPCs', async () => {
