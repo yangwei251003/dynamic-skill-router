@@ -75,6 +75,7 @@ function createServer() {
     description: '任务开始时调用一次。contractVersion:5 使用轻量候选与任务级限制；contractVersion:4 联合扫描技能、插件与 MCP，传 runtimeTools 获取当前工具的具体调用时机和收益建议；主 Agent 在既有授权内调用。阶段变化复用 routeId，用 search_skills 或 search_capabilities。省略版本保留 V3。',
     inputSchema: z.object({
       query: z.string().min(1).describe('用户本轮完整任务'),
+      requestKey: z.string().regex(/^[A-Za-z0-9._:-]{1,128}$/).optional().describe('V5 only: host-assigned unique turn key. Retry with the same inputs to reuse the original route within this server process.'),
       includeAgentContext: z.boolean().optional().default(true),
       ...discoveryFields,
       ...capabilityFields,
@@ -94,6 +95,7 @@ function createServer() {
     }),
   }, async ({query, includeAgentContext, dryRun, contractVersion, ...options}) => {
     if (contractVersion === 5) return asV5(routeTaskV5(query, options),options.v5Output);
+    if (options.requestKey !== undefined) throw new Error('requestKey requires contractVersion 5');
     if (contractVersion === 4) {
       const result = routeTaskV4(query, {...options, dryRun});
       const agentContext = includeAgentContext ? formatAgentContextV4(result) : undefined;
@@ -175,8 +177,9 @@ function createServer() {
   server.registerTool('get_skill', {
     title: '读取已选技能',
     description: '读取技能全文。V4 请传候选卡 contentHash 作为 expectedContentHash 核对版本；变化时返回 content-hash-mismatch，重新评估后读取。歧义名称返回候选，读取不执行脚本。',
-    inputSchema: z.object({name: z.string().min(1), contractVersion: z.union([z.literal(3), z.literal(4), z.literal(5)]).optional().default(3), purpose: z.enum(['consult', 'adapt', 'execute']).optional().default('consult'), expectedContentHash: z.string().regex(/^[a-f0-9]{64}$/i).optional(), routeId:z.string().min(1).optional().describe('V5 model output: use the current route and exact skill id to verify the stored manual hash.'), ...discoveryFields}),
-  }, async ({name, contractVersion, purpose, expectedContentHash, routeId, ...options}) => {
+    inputSchema: z.object({name: z.string().min(1), contractVersion: z.union([z.literal(3), z.literal(4), z.literal(5)]).optional().default(3), purpose: z.enum(['consult', 'adapt', 'execute']).optional().default('consult'), ifNoneMatch:z.string().regex(/^[a-f0-9]{64}$/i).optional().describe('V5: only send the hash of the full manual still present in the active context. An unchanged manual can then be reused.'), expectedContentHash: z.string().regex(/^[a-f0-9]{64}$/i).optional(), routeId:z.string().min(1).optional().describe('V5 model output: use the current route and exact skill id to verify the stored manual hash.'), ...discoveryFields}),
+  }, async ({name, contractVersion, purpose, expectedContentHash, ifNoneMatch, routeId, ...options}) => {
+    if (ifNoneMatch !== undefined && contractVersion !== 5) throw new Error('ifNoneMatch requires contractVersion 5');
     if (contractVersion === 4 || contractVersion === 5) {
       const useRoutePin = contractVersion === 5 && routeId !== undefined;
       if (useRoutePin) {
@@ -195,6 +198,10 @@ function createServer() {
         const bytes = fs.readFileSync(skillFile);
         const contentHash = createHash('sha256').update(bytes).digest('hex');
         if (expectedContentHash && contentHash !== expectedContentHash.toLowerCase()) return asResult({found: false, id: skill.id, reason: 'content-hash-mismatch', expectedContentHash, contentHash, action: 'Re-evaluate the changed manual before reading or applying it.'});
+        if (ifNoneMatch && ifNoneMatch.toLowerCase() === contentHash) {
+          return {content:[{type:'text',text:'Manual unchanged; reuse the complete copy already in context.'}],
+            structuredContent:{found:true,notModified:true,id:skill.id,contentHash}};
+        }
         if (useRoutePin) {
           return {content:[{type:'text',text:bytes.toString('utf8')}],
             structuredContent:{found:true,id:skill.id,path:skillFile,contentHash,purpose}};

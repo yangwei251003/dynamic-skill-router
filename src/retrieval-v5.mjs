@@ -241,11 +241,26 @@ function activeNameRequests(text, options) {
 
 function choose(cards, limit) {
   const selected = [], hashes = new Set(), names = new Set(), covered = new Set(), explicitGroups = new Set();
+  const suppliedPurposes = new Set();
+  const operationBySubject = new Map();
+  for (const card of cards) {
+    for (const {group, phrase} of card.operations ?? []) {
+      const subject = normalize(phrase).replace(/^\./u,'');
+      if (!operationBySubject.has(subject)) operationBySubject.set(subject,new Set());
+      operationBySubject.get(subject).add(group);
+    }
+  }
+  for (const card of cards) {
+    if (!card.namedSubject) continue;
+    const operations = operationBySubject.get(card.namedSubject);
+    card.purposes = operations?.size === 1 ? [...operations] : ['target:' + card.namedSubject];
+  }
   const remaining = cards.sort((a,b) => b.score-a.score || Number(b.preferred)-Number(a.preferred) || a.id.localeCompare(b.id,'en'));
   const record = card => {
     hashes.add(card.hash);
     names.add(card.canonical);
     card.evidence.forEach(term => covered.add(term));
+    card.purposes?.forEach(purpose => suppliedPurposes.add(purpose));
     const {id,hash,why,phase,explicit} = card;
     selected.push({id,hash,why,phase,explicit});
   };
@@ -262,6 +277,7 @@ function choose(cards, limit) {
     for (let i=1; i<remaining.length; i++) if (marginal(remaining[i]) > marginal(remaining[best])) best=i;
     const [card] = remaining.splice(best,1);
     if (card.group || card.hash && hashes.has(card.hash) || names.has(card.canonical)) continue;
+    if (card.purposes && !card.purposes.some(purpose => !suppliedPurposes.has(purpose))) continue;
     record(card);
   }
   return selected;
@@ -293,6 +309,9 @@ export function retrieveSkillsV5(index, query, options={}) {
   const lexical = lexicalEvidence(active,evidenceClauses) + (operativeBrowser ? ' browser' : '');
   const queryTerms = tokens(lexical);
   const purposes = artifactPurposes(evidenceClauses);
+  // An initial authoring handoff has a concrete deliverable. Broader topic
+  // matches remain searchable when the host asks about a later stage or gap.
+  const initialAuthoring = options.kind === 'route' && purposes.length > 0;
   for (const purpose of purposes) for (const term of purpose.terms) queryTerms.add(term);
   for (const hint of asList(options.taskContext?.retrievalHints).slice(0,6)) {
     const evidence = normalize(hint.evidence);
@@ -352,10 +371,19 @@ export function retrieveSkillsV5(index, query, options={}) {
     const identity = filtered.filter(h => h.weight===3);
     const literalTrigger = doc.triggers.find(t => t.length >= 3 && literal(lexical,t) && tokens(t).size &&
       (/[a-z0-9]/u.test(t) || t.length >= 4));
-    const exactIdentity = doc.names.some(name => name.length>=3 && !stop.has(name) && literal(lexical,name));
+    const exactIdentity = doc.names.find(name => name.length>=3 && !stop.has(name) && literal(lexical,name));
     const paired = taskPurposeMatches(doc.skill,{...assessment,activeText:active}).filter(p =>
       (p.group!=='paper-analysis' || !queryTerms.has('@router')) &&
       (p.group!=='presentation-work' || doc.fields.get('@slides')>=2));
+    let coveredPurposes, namedSubject;
+    if (initialAuthoring) {
+      coveredPurposes = paired.map(match => match.group);
+      if (role) coveredPurposes.push('artifact:' + role);
+      // A second requested format or a catalog-declared trigger can identify
+      // an independent capability outside the known authoring profiles.
+      if (!coveredPurposes.length) namedSubject = exactIdentity || literalTrigger;
+      if (!explicit && !coveredPurposes.length && !namedSubject) continue;
+    }
     const anchored = filtered.filter(h => h.weight >= 2);
     const specific = identity.some(h => !genericTopics.has(h.term) && (h.term.startsWith('@') ||
       h.idf>1.25 && (!/\p{Script=Han}/u.test(h.term) || h.term.length>=3)));
@@ -392,7 +420,8 @@ export function retrieveSkillsV5(index, query, options={}) {
     const why = explicit?'明确点名':role?'交付物 '+role:literalTrigger?'任务触发词 '+literalTrigger:paired.length?'动作和对象 '+paired[0].phrase:
       '任务对象 '+evidence.slice(0,2).map(h=>h.term.replace(/^@/u,'')).join('、');
     const card = {id:doc.skill.id,hash:doc.skill.contentHash??null,phase:doc.phase,explicit,group,why:why.slice(0,110),score,preferred:preferred.has(normalize(doc.skill.id)),
-      role,primaryProducer:role && primaryProducer(doc,role),canonical:normalize(doc.skill.nameZh||doc.skill.id)+'\n'+doc.lead, evidence:evidence.map(h=>h.term)};
+      role,purposes:coveredPurposes,namedSubject,operations:initialAuthoring ? paired : undefined,
+      primaryProducer:role && primaryProducer(doc,role),canonical:normalize(doc.skill.nameZh||doc.skill.id)+'\n'+doc.lead, evidence:evidence.map(h=>h.term)};
     if (eligible) result.push(card);
     if (!requests.size && !appNames.size && filtered.length >= 2 &&
         filtered.some(h=>h.idf >= rareThreshold && (/^[a-z][a-z0-9]{2,}$/u.test(h.term) || h.term.startsWith('@')))) {

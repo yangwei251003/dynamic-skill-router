@@ -35,3 +35,4 @@ jobs:
       - run: npm run test:v4321
       - run: npm run test:transfer
       - run: npm run test:v5
+      - run: python scripts/test_word_layout.py

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { taskAssessment } from './advisor-v4.mjs';
 import { discoverSkills } from './discovery-v4.mjs';
 import { adviseCapabilities, discoverCapabilities } from './capabilities-v4.mjs';
@@ -190,7 +190,11 @@ function assessRoute(query, original, options, routeId, kind) {
   if (!fast) {
     if (!constraints.readOnly && !options.nativeSufficient && !['tools','recovery'].includes(kind) &&
         (!phase || ['auto','implementation','validation','delivery'].includes(phase))) {
-      const checks=artifactPurposes(task.activeClauses).map(purpose=>purpose.check).slice(0,2);
+      const fixedPages = /单页|一页|分页|页数|[一二三四五六七八九十\d]+\s*页|\b(?:single[- ]page|one[- ]page|page count|\d+ pages?)\b/iu.test(task.activeText);
+      const checks=artifactPurposes(task.activeClauses).map(purpose=>
+        purpose.key === 'word' && fixedPages && process.platform === 'win32'
+          ? '用 Word 重开核对原件页数、末行和导出版。桌面宿主可运行路由器 scripts/check-word-layout.ps1。'
+          : purpose.check).slice(0,2);
       if (checks.length) result.deliveryChecks=checks;
     }
     const scoped = {...options, invocationContext, routeId, useFeedback:false,
@@ -203,7 +207,7 @@ function assessRoute(query, original, options, routeId, kind) {
         catalogs.set(index.revision, index);
         if (catalogs.size > 3) catalogs.delete(catalogs.keys().next().value);
       }
-      result.skills = retrieveSkillsV5(index, query, {...scoped, phase, originalRequest:originalEvidence})
+      result.skills = retrieveSkillsV5(index, query, {...scoped, phase, kind:recovery.triggered ? 'recovery' : kind, originalRequest:originalEvidence})
         .filter(card => !exactToolProhibited(evidenceText, card.id) && !exactToolProhibited(evidenceText, card.id.split(':').at(-1)));
     }
     if (kind !== 'skills' && kind !== 'recovery') {
@@ -259,10 +263,48 @@ export function routeManualPin(routeId, name, options = {}) {
   return hash ? {found:true,hash} : {found:false,reason:'skill-not-in-current-advice'};
 }
 
+// Request keys are scoped to a single host process and project. Hash all
+// caller-supplied selection inputs, including live availability, but allow
+// a client to retry in another presentation format after a lost response.
+function initialRequestDigest(query, options) {
+  const {requestKey, v5Output, includeAgentContext, ...inputs} = options;
+  inputs.host ??= 'generic';
+  const encoded = JSON.stringify([query, inputs], (_, value) => {
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      if (![Object.prototype, null].includes(Object.getPrototypeOf(value))) {
+        throw new TypeError('V5 requestKey requires JSON-compatible routing inputs.');
+      }
+      return Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]));
+    }
+    if (typeof value === 'function' || typeof value === 'symbol' || (typeof value === 'number' && !Number.isFinite(value))) {
+      throw new TypeError('V5 requestKey requires JSON-compatible routing inputs.');
+    }
+    return value;
+  });
+  return createHash('sha256').update(encoded).digest('hex');
+}
+
 export function routeTaskV5(query, options = {}) {
+  let requestDigest;
+  if (options.requestKey !== undefined) {
+    if (typeof options.requestKey !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(options.requestKey)) {
+      throw new TypeError('Invalid V5 requestKey; use a unique host turn identifier (1–128 ASCII letters, digits, dots, underscores, colons or hyphens).');
+    }
+    requestDigest = initialRequestDigest(query, options);
+    for (const [routeId, state] of sessions) {
+      if (state.expires <= Date.now() || state.host !== (options.host ?? 'generic') ||
+          state.projectRoot !== options.projectRoot || state.requestKey !== options.requestKey) continue;
+      if (state.requestDigest !== requestDigest) throw new Error('request-key-conflict: use a new key for a different request, scope or inventory.');
+      // A late initial retry must never revive pins or advice from an earlier stage.
+      if (!state.initialAdvice) return {contractVersion:5, routeId, status:'already-continued', skills:[], tools:[],
+        reason:'Reuse the current stage of this route.'};
+      return structuredClone(state.initialAdvice);
+    }
+  }
   const routeId = randomUUID();
   const result = assessRoute(query, query, options, routeId, 'route');
-  remember(routeId, {original:query, manualPins:manualPins(result), sections:structuredClone(options.sections), catalogRevision:result.catalogRevision, taskScope:structuredClone(options.taskScope ?? {}),
+  const retryState = requestDigest ? {requestKey:options.requestKey, requestDigest, initialAdvice:structuredClone(result)} : {};
+  remember(routeId, {...retryState, original:query, manualPins:manualPins(result), sections:structuredClone(options.sections), catalogRevision:result.catalogRevision, taskScope:structuredClone(options.taskScope ?? {}),
     host:options.host ?? 'generic', projectRoot:options.projectRoot, preferredSkillIds:[...(options.preferredSkillIds ?? [])],
     disabledSkillIds:[...(options.disabledSkillIds ?? [])]});
   return result;
@@ -290,7 +332,7 @@ export function continueTaskV5(query, options = {}, kind = 'all') {
     scoped.index = catalogs.get(state.catalogRevision);
   }
   const result = assessRoute(query, original, scoped, options.routeId, kind);
-  remember(options.routeId, {...state, original, manualPins:manualPins(result), sections:structuredClone(sections), catalogRevision:result.catalogRevision ?? state.catalogRevision,
+  remember(options.routeId, {...state, initialAdvice:undefined, original, manualPins:manualPins(result), sections:structuredClone(sections), catalogRevision:result.catalogRevision ?? state.catalogRevision,
     taskScope:structuredClone(global), preferredSkillIds:[...preferredSkillIds], disabledSkillIds:[...disabledSkillIds]});
   return result;
 }

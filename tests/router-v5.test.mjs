@@ -13,6 +13,17 @@ const request = {index, host:'codex', onDemandFile:path.join(tmpdir(),'router-no
 const gap = {blocked:true,confidence:'low',capabilityNeed:'document export'};
 const runtimeTools = [{name:'web__run',description:'Search the web for documents',available:true}];
 
+test('retry keys isolate projects, input restrictions and caller-owned response objects', () => {
+  const key = {host:'codex', requestKey:'caller-turn-1', projectRoot:'project-a'};
+  const first = routeTaskV5('14+34', key);
+  first.skills.push({id:'caller-edit'});
+  const retry = routeTaskV5('14+34', {...key, v5Output:'model'});
+  assert.equal(retry.routeId, first.routeId);
+  assert.deepEqual(retry.skills, []);
+  assert.throws(() => routeTaskV5('14+34', {...key, taskScope:{networkForbidden:true}}), /request-key-conflict/);
+  assert.notEqual(routeTaskV5('14+34', {...key, projectRoot:'project-b'}).routeId, first.routeId);
+});
+
 test('native route avoids inspecting catalogs, including broken ones', () => {
   const result = routeTaskV5('14+34', {get index(){throw Error('catalog touched')}});
   assert.equal(result.mode,'native');
@@ -153,11 +164,26 @@ test('stdio V3/V4/V5 coexist and V5 can continue across actual RPCs', async () =
     assert.equal(manual.structuredContent.found,true);
     assert.match(manual.content[0].text,/# 代码审查示例/u);
     assert.equal(manual.structuredContent.content,undefined);
+    const cached = await call('get_skill',{...selected,ifNoneMatch:manual.structuredContent.contentHash});
+    assert.equal(cached.structuredContent.notModified,true);
+    assert.doesNotMatch(cached.content[0].text,/# 代码审查示例/u);
+    const stale = await call('get_skill',{...selected,ifNoneMatch:'f'.repeat(64)});
+    assert.equal(stale.content[0].text,manual.content[0].text);
+    assert.equal((await call('get_skill',{...selected,ifNoneMatch:manual.structuredContent.contentHash,
+      expectedContentHash:'0'.repeat(64)})).structuredContent.reason,'content-hash-mismatch');
     assert.equal((await call('get_skill',{...selected,expectedContentHash:'0'.repeat(64)})).structuredContent.found,false);
     assert.equal((await call('get_skill',{...selected,host:'codex'})).structuredContent.reason,'context-required');
     assert.equal((await call('get_skill',{...selected,name:'example-static-site'})).structuredContent.reason,'skill-not-in-current-advice');
     await call('search_skills',{contractVersion:5,host:'generic',routeId:id,revisedRequest:'1+1',query:'1+1',v5Output:'model'});
     assert.equal((await call('get_skill',selected)).structuredContent.found,false);
+    const once = {contractVersion:5, query:'8+3', requestKey:'turn-23',v5Output:'structured'};
+    const initial = (await call('route_task',once)).structuredContent;
+    assert.match((await call('route_task',{...once,v5Output:'model'})).content[0].text,new RegExp(initial.routeId));
+    const conflict = await client.callTool({name:'route_task',arguments:{...once,query:'9+3'}});
+    assert.equal(conflict.isError,true);
+    assert.match(conflict.content[0].text,/request-key-conflict/u);
+    await call('search_skills',{contractVersion:5,host:'generic',routeId:initial.routeId,query:'核对结果'});
+    assert.equal((await call('route_task',once)).structuredContent.status,'already-continued');
     const args = {query:'检查',routeId:reply.structuredContent.routeId,contractVersion:5,host:'generic',recoveryContext:gap};
     assert.equal((await call('plan_recovery',args)).structuredContent.recovery.reason,'low-confidence');
   } finally {await client.close();}
