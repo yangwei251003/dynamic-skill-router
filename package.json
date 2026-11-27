@@ -1,6 +1,6 @@
 {
   "name": "yangwei-dynamic-skill-router",
-  "version": "4.3.21",
+  "version": "4.3.22",
   "private": true,
   "type": "module",
   "description": "面向多种 AI Agent 的本地动态技能路由器",

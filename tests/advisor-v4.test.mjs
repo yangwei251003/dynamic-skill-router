@@ -6,6 +6,28 @@ import {routeTaskV4, searchSkills, formatAgentContextV4} from '../src/advisor-v4
 import {computeFeedbackCalibrationV4, readFeedbackV4, validateOutcomeV4} from '../src/feedback-v4.mjs';
 
 const availability = {discovered: true, readable: true, enabled: true, compatible: true, toolsAvailable: null};
+{
+  const machine = 'Lathe collet alignment and troubleshooting';
+  const venue = 'Track concert seating assignments';
+  const skills = [
+    {id:'first', summaryZh:machine, triggers:['lathe collet alignment'], availability:{...availability}},
+    {id:'second', summaryZh:venue, triggers:['concert seating'], availability:{...availability}},
+  ];
+  const options = {index:{revision:'unchanged', skills}, host:'generic', routingMode:'full', routeId:'lexical-test'};
+  const query = 'Please troubleshoot lathe collet alignment on the machine.';
+  const matches = advice => advice.consultCandidates.filter(c => c.reasons.some(r => r.startsWith('distinctive manual terms:') && r.includes('lathe'))).map(c => c.id);
+  assert.deepEqual(matches(routeTaskV4(query, options)), ['first']);
+  // A caller may change metadata in place without changing the revision.
+  skills[0].summaryZh = venue;
+  skills[1].summaryZh = machine;
+  skills[0].triggers = ['concert seating'];
+  skills[1].triggers = ['lathe collet alignment'];
+  assert.deepEqual(matches(searchSkills(query, options)), ['second']);
+  skills.reverse();
+  assert.deepEqual(matches(routeTaskV4(query, options)), ['second']);
+  skills[0].availability.enabled = false;
+  assert.deepEqual(matches(searchSkills(query, options)), []);
+}
 const namespaced = routeTaskV4('请参考 `$ecc:database-migrations`。', {index:[{id:'ecc:database-migrations',nameZh:'迁移',availability}]});
 assert(namespaced.consultCandidates.some(s=>s.id==='ecc:database-migrations' && s.explicit));
 const index = {revision: 'test-revision', coverage: {sources: 1}, errors: [], skills: [

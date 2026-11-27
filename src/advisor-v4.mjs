@@ -332,7 +332,36 @@ function retrievalTerms(text, experimental = false) {
   return {terms, inferred};
 }
 
-function retrievalIndex(skills, activeText, experimental = false, negativeSkillClauses = []) {
+// Discovery returns fresh copies. Compare the actual text used by the scorer in
+// document order: embedding callers can supply mutable skills and reuse revisions.
+// Only the last full catalog is retained; runtime availability and query state
+// still come from the current invocation. Shortlists do not evict the catalog.
+let previousCorpus;
+function lexicalCorpus(skills, reuse) {
+  const fields = skills.map((skill) => {
+    const identity = [skill.id, skill.nameZh, skill.name, ...list(skill.aliases)].join(' ');
+    const description = [skill.summaryZh, skill.description, ...list(skill.triggers)].join(' ');
+    return {identity, description};
+  });
+  if (reuse && previousCorpus?.fields.length === fields.length &&
+      fields.every((f, i) => f.identity === previousCorpus.fields[i].identity && f.description === previousCorpus.fields[i].description)) {
+    return previousCorpus.compiled;
+  }
+  const documents = fields.map(({identity, description}) => {
+    const positiveText = norm(identity + ' ' + positiveSkillText(description));
+    return {identity: new Set(words(identity)), description: new Set(words(description)),
+      positiveText, positiveTerms: new Set(words(positiveText)), positiveWords: queryWordSet(positiveText)};
+  });
+  const df = new Map();
+  for (const doc of documents) for (const term of new Set([...doc.identity, ...doc.description])) df.set(term, (df.get(term) || 0) + 1);
+  const compiled = {documents, df};
+  if (reuse && fields.length <= 4096 && fields.reduce((size, f) => size + f.identity.length + f.description.length, 0) <= 2_000_000) {
+    previousCorpus = {fields, compiled};
+  }
+  return compiled;
+}
+
+function retrievalIndex(skills, activeText, experimental = false, negativeSkillClauses = [], reuseCorpus = false) {
   const {terms, inferred} = retrievalTerms(activeText, experimental);
   const queryWords = queryWordSet(activeText);
   const serviceQualifiers = new Map();
@@ -340,15 +369,7 @@ function retrievalIndex(skills, activeText, experimental = false, negativeSkillC
     const prefix = norm(match[1]), suffix = norm(match[2]);
     if (qualifiedServiceSuffixes.has(suffix)) serviceQualifiers.set(suffix, [...(serviceQualifiers.get(suffix) || []), prefix]);
   }
-  const documents = skills.map((skill) => {
-    const identity = [skill.id, skill.nameZh, skill.name, ...list(skill.aliases)].join(' ');
-    const description = [skill.summaryZh, skill.description, ...list(skill.triggers)].join(' ');
-    const positiveText = norm(identity + ' ' + positiveSkillText(description));
-    return {identity: new Set(words(identity)), description: new Set(words(description)),
-      positiveText, positiveTerms: new Set(words(positiveText)), positiveWords: queryWordSet(positiveText)};
-  });
-  const df = new Map();
-  for (const doc of documents) for (const term of new Set([...doc.identity, ...doc.description])) df.set(term, (df.get(term) || 0) + 1);
+  const {documents, df} = lexicalCorpus(skills, reuseCorpus);
   return {terms, inferred, documents, df, corpusSize: skills.length, experimental, queryWords, serviceQualifiers, negativeSkillClauses};
 }
 const explicitName = (skill) => [skill.id, skill.nameZh, skill.name, ...list(skill.aliases)].filter(Boolean);
@@ -876,7 +897,7 @@ function advise(query, options = {}, filters = {}) {
   const scopedClauses = queryClauses(query);
   const negativeSkillClauses = scopedClauses.negative.filter(clause => !scopedClauses.future.includes(clause));
   const signalText = maskUrlText(assessment.activeText);
-  const retrieval = retrievalIndex(skills, signalText, options.retrievalProfile === 'experimental', negativeSkillClauses);
+  const retrieval = retrievalIndex(skills, signalText, options.retrievalProfile === 'experimental', negativeSkillClauses, true);
   retrieval.rawQuery=query;
   let ranked = skills.map((skill, index) => scoreCandidate(skill, assessment, host, options.runtimeCapabilities, feedback.get(skill.id)?.byMode?.consult, retrieval, retrieval.documents[index]))
     .filter((item) => item.score > 0);
