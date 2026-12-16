@@ -8,9 +8,11 @@
     "skill-router": "./src/cli.mjs"
   },
   "scripts": {
-    "health": "node scripts/isolated-node.mjs src/cli.mjs health --contract-version 4 --host generic",
-    "list": "node scripts/isolated-node.mjs src/cli.mjs list --contract-version 4 --host generic",
+    "health": "node scripts/isolated-node.mjs src/cli.mjs health --contract-version 5 --host generic",
+    "health:v4": "node scripts/isolated-node.mjs src/cli.mjs health --contract-version 4 --host generic",
+    "list": "node scripts/isolated-node.mjs src/cli.mjs list --contract-version 5 --host generic",
     "demo": "node scripts/isolated-node.mjs scripts/demo.mjs",
+    "demo:v4": "node scripts/isolated-node.mjs scripts/demo.mjs --v4",
     "test": "node scripts/isolated-node.mjs --test tests/discovery-v4.test.mjs tests/advisor-v4.test.mjs tests/capabilities-v4.test.mjs tests/capabilities-quality.test.mjs tests/capabilities-mcp.test.mjs tests/recovery-v4.test.mjs tests/recovery-mcp.test.mjs tests/research-hardening.test.mjs tests/revision-v4.test.mjs tests/v4-integration.test.mjs tests/host-v4.test.mjs tests/hook-resilience.test.mjs tests/plugin-mentions.test.mjs",
     "mcp": "node src/mcp-server.mjs",
     "test:v421": "node scripts/isolated-node.mjs --test tests/local-upgrade-v421.test.mjs",

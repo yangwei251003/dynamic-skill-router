@@ -153,7 +153,7 @@ npm run demo
 
 演示和测试包装器会忽略调用者已有的 `SKILL_ROUTER_DATA_ROOT`，固定读取本仓库的 `examples/data`；直接运行 `node src/cli.mjs ...` 不经过该包装器，仍可用这一环境变量指定自己的数据根。
 
-`npm run demo` 应返回 `ok: true`，并选出 `example-code-review`。`examples/runtime-tools.json` 是合成元数据，仅展示数据格式，不是真实会话工具清单，也不代表示例工具可被执行。
+`npm run demo` 默认使用 V5，应返回 `ok: true`、`contractVersion: 5`，选出 `example-code-review` 并验证同一会话的续查仍为只读。用 `npm run demo:v4` 和 `npm run health:v4` 单独检查 V4 兼容性。`examples/runtime-tools.json` 是合成元数据，仅展示数据格式，不是真实会话工具清单，也不代表示例工具可被执行。
 
 ### 安装 Skill
 
