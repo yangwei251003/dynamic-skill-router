@@ -339,9 +339,25 @@ export function continueTaskV5(query, options = {}, kind = 'all') {
   return result;
 }
 
+// A closed vocabulary only. Never log task text, paths or runtime identifiers.
+export function explainEmptyV5(result) {
+  if ([result.skills, result.tools, result.onDemand].some(rows => rows?.length)) return [];
+  if (result.status === 'context-required') return ['缺少有效的路由上下文'];
+  if (result.status === 'scope-selection-required') return ['尚未选择任务范围'];
+  if (result.status) return ['本轮没有新的候选结果'];
+  if (result.recovery) return ['恢复流程未提供可用候选'];
+  const missing = [];
+  if (result.inventoryWarnings?.includes('on-demand-catalog-unavailable')) missing.push('按需目录不可读');
+  if (result.catalogRevision) missing.push('当前范围内未返回匹配的技能');
+  else if (result.mode === 'native') missing.push('原生路径未返回外部能力，不代表本机未安装');
+  if (result.constraints?.networkForbidden) missing.push('当前范围不允许联网');
+  return missing.length ? missing : ['未返回可用候选，检查当前工具清单与范围'];
+}
+
 export function formatAgentContextV5(result) {
   const lines = [`[动态技能路由器] V5 ${result.routeId} ${result.status || result.mode}`];
   if (result.reason) lines.push(result.reason);
+  for (const reason of explainEmptyV5(result)) lines.push('诊断 '+reason);
   for (const item of result.skills) lines.push(`skill ${item.id} · ${item.why} · ${item.hash ?? ''}`);
   for (const item of result.tools) lines.push(`tool ${item.name} · ${item.decision} · ${item.why} · ${item.checks.join(', ')}`);
   for (const item of result.onDemand ?? []) lines.push(`catalog-only ${item.id} · ${item.why} · verify before host lease`);

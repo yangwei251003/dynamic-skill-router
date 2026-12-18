@@ -219,3 +219,7 @@ npm run test:v4311
 ## 更新与许可
 
 见 [CHANGELOG.md](CHANGELOG.md)。自有代码与文档采用 [MIT](LICENSE)；依赖许可与来源见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 和 [PROVENANCE.md](PROVENANCE.md)。
+
+## 使用与边界 · 空推荐诊断
+
+`src/advisor-v5.mjs` 导出的 `explainEmptyV5(result)` 可直接读取已有 V5 结果，返回原因数组。Agent 上下文展示诊断。无需重新发起请求，诊断函数不写盘，不推测未安装。运行 `node --test tests/empty-advice.test.mjs`。
